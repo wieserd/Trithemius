@@ -10,6 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   batchUpdateBinderRole,
   computeUsageStats,
+  convertBinderNodeToBlock,
   createBinderNode,
   createProject,
   deleteBlock,
@@ -217,6 +218,24 @@ export function createApp() {
       const project = await restoreNodeFromTrash(id, param(req, 'nodeId'));
       broadcastProjectEvent(id, 'project');
       res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/nodes/:nodeId/convert-to-block',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const { folder, replaceInPreviousDoc } = req.body ?? {};
+      const result = await convertBinderNodeToBlock(id, param(req, 'nodeId'), {
+        folder: typeof folder === 'string' ? folder : undefined,
+        replaceInPreviousDoc: typeof replaceInPreviousDoc === 'boolean' ? replaceInPreviousDoc : true,
+      });
+      broadcastProjectEvent(id, 'blocks', result.block.id);
+      broadcastProjectEvent(id, 'project');
+      if (result.insertedIntoDocId) {
+        broadcastProjectEvent(id, 'doc', result.insertedIntoDocId);
+      }
+      res.status(201).json(result);
     })
   );
 

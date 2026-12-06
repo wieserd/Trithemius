@@ -18,6 +18,7 @@ import {
   TemplateDetail,
   TemplateManifest,
   TipTapNode,
+  UsageStat,
 } from './types';
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -101,9 +102,7 @@ export const api = {
   search: (id: string, q: string) => apiJson<{ results: SearchHit[] }>(`/api/projects/${id}/search?q=${encodeURIComponent(q)}`),
 
   listEntities: (id: string) =>
-    apiJson<{ entities: Entity[]; usage: Record<string, { count: number; docIds: string[] }> }>(
-      `/api/projects/${id}/entities`
-    ),
+    apiJson<{ entities: Entity[]; usage: Record<string, UsageStat> }>(`/api/projects/${id}/entities`),
   createEntity: (id: string, body: { name: string; kind: EntityKind; aliases?: string[]; notes?: string; color?: string }) =>
     apiJson<{ entity: Entity }>(`/api/projects/${id}/entities`, { method: 'POST', body: JSON.stringify(body) }),
   updateEntity: (id: string, entityId: string, body: Partial<Entity>) =>
@@ -115,18 +114,25 @@ export const api = {
     apiJson<{ ok: boolean }>(`/api/projects/${id}/entities/${entityId}`, { method: 'DELETE' }),
 
   listBlocks: (id: string) =>
-    apiJson<{ blocks: ContentBlock[]; usage: Record<string, { count: number; docIds: string[] }> }>(
-      `/api/projects/${id}/blocks`
-    ),
-  createBlock: (id: string, body: { title: string; tags?: string[]; doc?: TipTapNode }) =>
+    apiJson<{ blocks: ContentBlock[]; usage: Record<string, UsageStat> }>(`/api/projects/${id}/blocks`),
+  createBlock: (id: string, body: { title: string; folder?: string; tags?: string[]; doc?: TipTapNode }) =>
     apiJson<{ block: ContentBlock }>(`/api/projects/${id}/blocks`, { method: 'POST', body: JSON.stringify(body) }),
-  updateBlock: (id: string, blockId: string, body: { title?: string; tags?: string[]; doc?: TipTapNode }) =>
+  updateBlock: (id: string, blockId: string, body: { title?: string; folder?: string; tags?: string[]; doc?: TipTapNode }) =>
     apiJson<{ block: ContentBlock }>(`/api/projects/${id}/blocks/${blockId}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
   deleteBlock: (id: string, blockId: string) =>
     apiJson<{ ok: boolean }>(`/api/projects/${id}/blocks/${blockId}`, { method: 'DELETE' }),
+  convertNodeToBlock: (
+    id: string,
+    nodeId: string,
+    body?: { folder?: string; replaceInPreviousDoc?: boolean }
+  ) =>
+    apiJson<{ project: ProjectMeta; block: ContentBlock; insertedIntoDocId: string | null }>(
+      `/api/projects/${id}/nodes/${nodeId}/convert-to-block`,
+      { method: 'POST', body: JSON.stringify(body ?? {}) }
+    ),
 
   listTemplates: (projectId?: string) =>
     apiJson<{ templates: TemplateManifest[] }>(

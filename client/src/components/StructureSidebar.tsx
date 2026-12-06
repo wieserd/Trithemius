@@ -1,16 +1,31 @@
-import { useEffect, useState } from 'react';
-import { Folder, FileText, Plus, FolderPlus, FilePlus2, Upload } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FilePlus2,
+  FileText,
+  Folder,
+  FolderPlus,
+  Plus,
+  Upload,
+} from 'lucide-react';
 import { BinderNode, SectionRole, TemplateDetail } from '../types';
 import { ROLE_OPTIONS, resolveClientRole, roleBadgeText, roleLabelText } from '../utils/sectionRoles';
 import {
   DropImportPayload,
   NativeDragDetail,
+  collectParentIds,
+  findAncestorIds,
   hasExternalFiles,
   isDescendant,
   moveNodeInTree,
 } from '../utils/binderTree';
 
 interface StructureSidebarProps {
+  projectId?: string;
+  embedded?: boolean;
   binder: BinderNode[];
   activeNodeId: string | null;
   totalWords: number;
@@ -36,6 +51,8 @@ function computeDropPos(rect: DOMRect, clientY: number, isFolder: boolean): Drop
 }
 
 export function StructureSidebar({
+  projectId,
+  embedded = false,
   binder,
   activeNodeId,
   totalWords,
@@ -47,8 +64,81 @@ export function StructureSidebar({
   onReorderBinder,
   onDropFiles,
 }: StructureSidebarProps) {
+  const storageKey = `trithemius-sidebar-collapsed-${projectId || 'default'}`;
+
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ nodeId: string | null; position: DropPosition } | null>(null);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return new Set(parsed.map(String));
+      }
+    } catch {
+      // ignore invalid storage
+    }
+    return new Set();
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(Array.from(collapsedIds)));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [storageKey, collapsedIds]);
+
+  // Reload stored state when switching projects
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setCollapsedIds(Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set());
+      } else {
+        setCollapsedIds(new Set());
+      }
+    } catch {
+      setCollapsedIds(new Set());
+    }
+  }, [storageKey]);
+
+  // Auto-expand collapsed ancestors only when activeNodeId changes (so manual collapse stays intact)
+  useEffect(() => {
+    if (!activeNodeId) return;
+    const ancestors = findAncestorIds(binder, activeNodeId);
+    if (!ancestors || ancestors.length === 0) return;
+    setCollapsedIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of ancestors) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeNodeId]);
+
+  const parentIds = useMemo(() => collectParentIds(binder), [binder]);
+
+  const toggleCollapse = useCallback((nodeId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  }, []);
+
+  const expandNode = useCallback((nodeId: string) => {
+    setCollapsedIds((prev) => {
+      if (!prev.has(nodeId)) return prev;
+      const next = new Set(prev);
+      next.delete(nodeId);
+      return next;
+    });
+  }, []);
 
   // Native macOS WKWebView Finder drag-and-drop targeting
   useEffect(() => {
@@ -83,6 +173,7 @@ export function StructureSidebar({
           setDropTarget(null);
           if (detail.paths && detail.paths.length > 0) {
             if (pos === 'inside') {
+              expandNode(nodeId);
               onDropFiles({ paths: detail.paths, parentFolderId: nodeId });
             } else if (pos === 'before') {
               onDropFiles({ paths: detail.paths, beforeNodeId: nodeId });
@@ -115,12 +206,14 @@ export function StructureSidebar({
 
     window.addEventListener('trithemius-native-drag', handler);
     return () => window.removeEventListener('trithemius-native-drag', handler);
-  }, [onDropFiles]);
+  }, [onDropFiles, expandNode]);
 
   const renderNodes = (nodes: BinderNode[], depth = 0): React.ReactNode =>
     nodes.map((node) => {
       const isActive = node.id === activeNodeId;
       const isFolder = node.type === 'folder';
+      const hasChildren = Boolean(node.children && node.children.length > 0);
+      const isCollapsed = hasChildren && collapsedIds.has(node.id);
       const effectiveRole = resolveClientRole(node, depth, activeTemplate);
       const isContinuation = effectiveRole === 'continuation';
       const isExplicit = Boolean(node.compileRole && node.compileRole !== 'auto');
@@ -170,6 +263,7 @@ export function StructureSidebar({
               setDropTarget(null);
 
               if (dragId && onReorderBinder) {
+                if (pos === 'inside') expandNode(node.id);
                 const next = moveNodeInTree(binder, dragId, node.id, pos);
                 if (next !== binder) onReorderBinder(next);
                 return;
@@ -179,6 +273,7 @@ export function StructureSidebar({
                 const files = Array.from(e.dataTransfer.files);
                 if (files.length === 0) return;
                 if (pos === 'inside') {
+                  expandNode(node.id);
                   onDropFiles({ files, parentFolderId: node.id });
                 } else if (pos === 'before') {
                   onDropFiles({ files, beforeNodeId: node.id });
@@ -190,14 +285,35 @@ export function StructureSidebar({
             className={`sidebar-node ${isActive ? 'active' : ''} ${isFolder ? 'is-folder' : ''} ${
               isContinuation ? 'is-continuation' : ''
             } ${draggingId === node.id ? 'is-dragging' : ''} ${dropPos ? `drop-${dropPos}` : ''}`}
-            style={{ paddingLeft: 12 + depth * 14 }}
+            style={{ paddingLeft: 8 + depth * 14 }}
             onClick={() => onSelectNode(node)}
           >
             <span className="sidebar-node-main">
+              {hasChildren ? (
+                <button
+                  type="button"
+                  className="tree-toggle-btn"
+                  aria-label={isCollapsed ? `Expand ${node.title}` : `Collapse ${node.title}`}
+                  title={isCollapsed ? 'Expand sub-items' : 'Collapse sub-items'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleCollapse(node.id);
+                  }}
+                >
+                  {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                </button>
+              ) : (
+                <span className="tree-toggle-spacer" />
+              )}
               {isFolder ? <Folder size={13} className="sidebar-icon" /> : <FileText size={13} className="sidebar-icon" />}
               <span className="sidebar-node-title" title={node.title}>
                 {node.title}
               </span>
+              {isCollapsed && (
+                <span className="tree-child-count" title={`${node.children!.length} sub-item(s)`}>
+                  ({node.children!.length})
+                </span>
+              )}
             </span>
 
             <span className="sidebar-node-right" onClick={(e) => e.stopPropagation()}>
@@ -228,7 +344,10 @@ export function StructureSidebar({
                     type="button"
                     className="sidebar-action-btn"
                     title="Add section inside this folder"
-                    onClick={() => onInsertInside(node.id, 'doc')}
+                    onClick={() => {
+                      expandNode(node.id);
+                      onInsertInside(node.id, 'doc');
+                    }}
                   >
                     <FilePlus2 size={12} />
                   </button>
@@ -244,19 +363,39 @@ export function StructureSidebar({
               </span>
             </span>
           </div>
-          {node.children && node.children.length > 0 && renderNodes(node.children, depth + 1)}
+          {hasChildren && !isCollapsed && renderNodes(node.children!, depth + 1)}
         </div>
       );
     });
 
-  return (
-    <aside className="structure-sidebar">
+  const content = (
+    <>
       <div className="sidebar-header">
         <div>
           <div className="sidebar-heading">Structure</div>
           <div className="sidebar-sub">{totalWords.toLocaleString()} words total</div>
         </div>
-        <div style={{ display: 'flex', gap: 4 }}>
+        <div style={{ display: 'flex', gap: 2 }}>
+          {parentIds.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                title="Collapse all chapters / nested items"
+                onClick={() => setCollapsedIds(new Set(parentIds))}
+              >
+                <ChevronsDownUp size={13} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                title="Expand all chapters / nested items"
+                onClick={() => setCollapsedIds(new Set())}
+              >
+                <ChevronsUpDown size={13} />
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -319,6 +458,12 @@ export function StructureSidebar({
           <Upload size={12} /> Drop files or drag items here (root end)
         </div>
       </div>
-    </aside>
+    </>
+  );
+
+  return embedded ? (
+    <div className="sidebar-panel-inner">{content}</div>
+  ) : (
+    <aside className="structure-sidebar">{content}</aside>
   );
 }

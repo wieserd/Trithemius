@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { ContentBlock, Entity, ProjectMeta } from '../types';
+import { ContentBlock, Entity, ProjectMeta, UsageStat } from '../types';
 
 const CHANNEL_NAME = 'trithemius-sync';
 
@@ -18,8 +18,8 @@ export function useProjectSync(projectId: string | undefined) {
   const [project, setProject] = useState<ProjectMeta | null>(null);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [blocks, setBlocks] = useState<ContentBlock[]>([]);
-  const [entityUsage, setEntityUsage] = useState<Record<string, { count: number; docIds: string[] }>>({});
-  const [blockUsage, setBlockUsage] = useState<Record<string, { count: number; docIds: string[] }>>({});
+  const [entityUsage, setEntityUsage] = useState<Record<string, UsageStat>>({});
+  const [blockUsage, setBlockUsage] = useState<Record<string, UsageStat>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 

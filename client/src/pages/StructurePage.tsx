@@ -4,6 +4,9 @@ import {
   Folder,
   FileText,
   ChevronRight,
+  ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Plus,
   ArrowUp,
   ArrowDown,
@@ -12,6 +15,7 @@ import {
   ExternalLink,
   Columns3,
   ListTree,
+  Blocks,
 } from 'lucide-react';
 import { api, openDedicatedWindow } from '../api';
 import { BinderNode, ContinuationSeparator, DocumentData, ImportReport, SectionRole, TemplateDetail } from '../types';
@@ -28,6 +32,7 @@ import {
 import {
   DropImportPayload,
   NativeDragDetail,
+  collectParentIds,
   hasExternalFiles,
   isDescendant,
   moveNodeInTree,
@@ -86,6 +91,7 @@ export function StructurePage() {
     colParentId?: string | null;
     position: 'before' | 'after' | 'inside';
   } | null>(null);
+  const [collapsedOutlineIds, setCollapsedOutlineIds] = useState<Set<string>>(new Set());
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
 
   const selectedNode = project && selectedId ? findNodeById(project.binder, selectedId) : null;
@@ -312,6 +318,8 @@ export function StructurePage() {
   const renderOutline = (nodes: BinderNode[], depth = 0): React.ReactNode =>
     nodes.map((n) => {
       const dropCls = dropTarget?.nodeId === n.id ? `drop-${dropTarget.position}` : '';
+      const hasChildren = Boolean(n.children && n.children.length > 0);
+      const isCollapsed = hasChildren && collapsedOutlineIds.has(n.id);
       return (
         <div key={n.id}>
           <div
@@ -329,12 +337,35 @@ export function StructurePage() {
             }}
             onDrop={(e) => handleItemDrop(e, n)}
             className={`miller-item ${selectedId === n.id ? 'selected' : ''} ${dropCls}`}
-            style={{ paddingLeft: 14 + depth * 22 }}
+            style={{ paddingLeft: 12 + depth * 22 }}
             onClick={() => setSelectedId(n.id)}
           >
-            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {hasChildren ? (
+                <button
+                  type="button"
+                  className="tree-toggle-btn"
+                  aria-label={isCollapsed ? `Expand ${n.title}` : `Collapse ${n.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCollapsedOutlineIds((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(n.id)) next.delete(n.id);
+                      else next.add(n.id);
+                      return next;
+                    });
+                  }}
+                >
+                  {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                </button>
+              ) : (
+                <span className="tree-toggle-spacer" />
+              )}
               {n.type === 'folder' ? <Folder size={14} /> : <FileText size={14} />}
               <span>{n.title}</span>
+              {isCollapsed && (
+                <span className="tree-child-count">({n.children!.length})</span>
+              )}
               <span className="badge" title={roleLabelText(resolveClientRole(n, depth, activeTemplate))}>
                 {roleBadgeText(resolveClientRole(n, depth, activeTemplate))}
               </span>
@@ -359,7 +390,7 @@ export function StructurePage() {
               </button>
             </span>
           </div>
-          {n.children && n.children.length > 0 && renderOutline(n.children, depth + 1)}
+          {hasChildren && !isCollapsed && renderOutline(n.children!, depth + 1)}
         </div>
       );
     });
@@ -402,6 +433,24 @@ export function StructurePage() {
             >
               <Trash2 size={13} /> Trash ({project.trash.length})
             </button>
+            {viewMode === 'outline' && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setCollapsedOutlineIds(new Set(collectParentIds(project.binder)))}
+                >
+                  <ChevronsDownUp size={13} /> Collapse All
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setCollapsedOutlineIds(new Set())}
+                >
+                  <ChevronsUpDown size={13} /> Expand All
+                </button>
+              </>
+            )}
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -569,6 +618,7 @@ export function StructurePage() {
                       type="button"
                       className="btn btn-danger btn-sm"
                       onClick={async () => {
+                        if (!confirm(`Are you sure you want to move "${selectedNode.title}" to Trash?`)) return;
                         await api.trashNode(project.id, selectedNode.id);
                         setSelectedId(null);
                         broadcastLocalSync(project.id, 'project');
@@ -576,6 +626,22 @@ export function StructurePage() {
                     >
                       <Trash2 size={13} /> Move to Trash
                     </button>
+                    {selectedNode.type === 'doc' && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        title="Move into Reusable Content Blocks and insert as a block reference in the previous document"
+                        onClick={async () => {
+                          if (!confirm(`Convert "${selectedNode.title}" into a Reusable Content Block?`)) return;
+                          await api.convertNodeToBlock(project.id, selectedNode.id, { replaceInPreviousDoc: true });
+                          setSelectedId(null);
+                          broadcastLocalSync(project.id, 'blocks');
+                          broadcastLocalSync(project.id, 'project');
+                        }}
+                      >
+                        <Blocks size={13} /> Convert to Content Block
+                      </button>
+                    )}
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, padding: '10px 12px', borderRadius: 8, background: 'var(--bg)', border: '1px solid var(--border)' }}>

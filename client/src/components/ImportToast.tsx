@@ -44,6 +44,9 @@ export function ImportToast({
 
   const handleMoveToTrash = async () => {
     if (!report.importToken || report.sourcePaths.length === 0) return;
+    if (!confirm(`Are you sure you want to move ${report.sourcePaths.length} original file(s) on disk to Trash?`)) {
+      return;
+    }
     setBusy(true);
     try {
       const res = await api.trashImportedOriginals(report.importToken, report.sourcePaths);

@@ -4,24 +4,72 @@ import {
   Search,
   ChevronRight,
   PanelLeft,
+  PanelRight,
   ScrollText,
   FileText,
   BookOpen,
   Plus,
   FolderPlus,
+  Blocks,
+  GripVertical,
+  X,
 } from 'lucide-react';
 import { api, openDedicatedWindow, tipTapToPreviewText } from '../api';
-import { BinderNode, DocumentData, ImportReport, SectionRole, TemplateDetail, TipTapNode } from '../types';
+import {
+  BinderNode,
+  BlockDisplayMode,
+  DocumentData,
+  ImportReport,
+  SectionRole,
+  TemplateDetail,
+  TipTapNode,
+} from '../types';
 import { broadcastLocalSync, useProjectSync } from '../hooks/useProjectSync';
 import { Editor } from '../components/Editor';
 import { StaticDocView } from '../components/StaticDocView';
 import { StructureSidebar } from '../components/StructureSidebar';
+import { BlocksSidebarPanel } from '../components/BlocksSidebarPanel';
 import { ProjectTopBar } from '../components/ProjectTopBar';
 import { QuickJumpModal } from '../components/QuickJumpModal';
 import { ImportToast } from '../components/ImportToast';
 import { PrintPreviewPane } from '../components/PrintPreviewPane';
 import { ROLE_OPTIONS, resolveClientRole, roleLabelText } from '../utils/sectionRoles';
-import { DropImportPayload, NativeDragDetail, hasExternalFiles } from '../utils/binderTree';
+import {
+  DropImportPayload,
+  NativeDragDetail,
+  hasExternalFiles,
+  isBlockDrag,
+  isPanelDrag,
+} from '../utils/binderTree';
+
+type DockSide = 'left' | 'right' | 'hidden';
+type PanelKey = 'structure' | 'blocks';
+
+interface DockState {
+  structure: DockSide;
+  blocks: DockSide;
+  lastSide: { structure: 'left' | 'right'; blocks: 'left' | 'right' };
+}
+
+function loadInitialDockState(): DockState {
+  try {
+    const raw = localStorage.getItem('trithemius-panel-dock');
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<DockState>;
+      return {
+        structure: p.structure === 'right' || p.structure === 'hidden' ? p.structure : 'left',
+        blocks: p.blocks === 'right' || p.blocks === 'hidden' ? p.blocks : 'left',
+        lastSide: {
+          structure: p.lastSide?.structure === 'right' ? 'right' : 'left',
+          blocks: p.lastSide?.blocks === 'right' ? 'right' : 'left',
+        },
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { structure: 'left', blocks: 'left', lastSide: { structure: 'left', blocks: 'left' } };
+}
 
 interface FlatItem {
   node: BinderNode;
@@ -49,13 +97,27 @@ function countWordsSimple(text: string): number {
 export function WritePage() {
   const { projectId, docId } = useParams<{ projectId: string; docId?: string }>();
   const navigate = useNavigate();
-  const { project, entities, blocks, loading, error, refreshAll } = useProjectSync(projectId);
+  const { project, entities, blocks, blockUsage, loading, error, refreshAll } = useProjectSync(projectId);
 
   const [docsMap, setDocsMap] = useState<Record<string, DocumentData>>({});
   const [docsLoaded, setDocsLoaded] = useState(false);
   const [activeTemplate, setActiveTemplate] = useState<TemplateDetail | null>(null);
   const [viewMode, setViewMode] = useState<'continuous' | 'single' | 'print'>('continuous');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [dockState, setDockState] = useState<DockState>(loadInitialDockState);
+  const [leftTab, setLeftTab] = useState<PanelKey>('structure');
+  const [rightTab, setRightTab] = useState<PanelKey>('blocks');
+  const [draggingPanel, setDraggingPanel] = useState<PanelKey | null>(null);
+  const [hoverSnapSide, setHoverSnapSide] = useState<'left' | 'right' | null>(null);
+  const [blockDisplayMode, setBlockDisplayMode] = useState<BlockDisplayMode>(() => {
+    try {
+      const saved = localStorage.getItem('trithemius-block-display-mode');
+      if (saved === 'link' || saved === 'card' || saved === 'seamless') return saved;
+    } catch {
+      // ignore
+    }
+    return 'card';
+  });
+  const [pendingInsertBlock, setPendingInsertBlock] = useState<{ id: string; nonce: number } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewNonce, setPreviewNonce] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(docId ?? null);
@@ -82,6 +144,41 @@ export function WritePage() {
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const programmaticScrollUntil = useRef<number>(0);
+  const docsMapRef = useRef(docsMap);
+  docsMapRef.current = docsMap;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('trithemius-panel-dock', JSON.stringify(dockState));
+    } catch {
+      // ignore
+    }
+  }, [dockState]);
+
+  const movePanel = (panel: PanelKey, side: DockSide) => {
+    setDockState((prev) => ({
+      ...prev,
+      [panel]: side,
+      lastSide:
+        side === 'left' || side === 'right'
+          ? { ...prev.lastSide, [panel]: side }
+          : prev.lastSide,
+    }));
+    if (side === 'left') setLeftTab(panel);
+    if (side === 'right') setRightTab(panel);
+  };
+
+  const togglePanel = (panel: PanelKey) => {
+    setDockState((prev) => {
+      const isVisible = prev[panel] !== 'hidden';
+      const targetSide = isVisible ? 'hidden' : prev.lastSide[panel];
+      if (!isVisible) {
+        if (targetSide === 'left') setLeftTab(panel);
+        else setRightTab(panel);
+      }
+      return { ...prev, [panel]: targetSide };
+    });
+  };
 
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
 
@@ -189,7 +286,7 @@ export function WritePage() {
     return () => root.removeEventListener('scroll', handleScroll);
   }, [viewMode, flatItems, effectiveActiveId]);
 
-  // Keyboard shortcuts: Cmd+K (Jump), Cmd+\ (Toggle Structure Sidebar)
+  // Keyboard shortcuts: Cmd+K (Jump), Cmd+\ (Toggle Structure), Cmd+S (Flush Save)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -197,12 +294,34 @@ export function WritePage() {
         setJumpOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
         e.preventDefault();
-        setSidebarOpen((v) => !v);
+        togglePanel('structure');
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!projectId) return;
+        const pending = Array.from(dirtyDocs.current);
+        if (pending.length === 0) return;
+        void (async () => {
+          setSaveState('saving');
+          for (const dId of pending) {
+            if (saveTimers.current[dId]) {
+              window.clearTimeout(saveTimers.current[dId]);
+              delete saveTimers.current[dId];
+            }
+            const data = docsMapRef.current[dId];
+            if (data) {
+              await api.saveDoc(projectId, dId, { doc: data.doc });
+              dirtyDocs.current.delete(dId);
+            }
+          }
+          broadcastLocalSync(projectId, 'doc');
+          setSaveState('saved');
+          setPreviewNonce((n) => n + 1);
+        })();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [projectId]);
 
   const scheduleDocSave = (targetId: string, nextTipTap: TipTapNode) => {
     if (!projectId) return;
@@ -298,6 +417,73 @@ export function WritePage() {
     broadcastLocalSync(projectId, 'project');
     await refreshAll();
     setPreviewNonce((n) => n + 1);
+  };
+
+  const handleChangeBlockDisplayMode = (mode: BlockDisplayMode) => {
+    setBlockDisplayMode(mode);
+    try {
+      localStorage.setItem('trithemius-block-display-mode', mode);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleInsertBlockIntoActive = (blockId: string) => {
+    const targetDocId = activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId;
+    if (!targetDocId) return;
+    if (effectiveActiveId !== targetDocId) {
+      scrollToAndActivate(targetDocId, true);
+    } else {
+      setAutoFocusEditor(true);
+    }
+    setPendingInsertBlock({ id: blockId, nonce: Date.now() });
+  };
+
+  const handleAppendBlockToDoc = async (targetDocId: string, blockId: string) => {
+    if (!projectId) return;
+    const existing = docsMapRef.current[targetDocId] ?? (await api.getDoc(projectId, targetDocId)).doc;
+    const content = [...(existing.doc.content ?? [])];
+    const isSingleEmpty =
+      content.length === 1 && content[0].type === 'paragraph' && !(content[0].content?.length);
+    const nextContent = isSingleEmpty
+      ? [{ type: 'blockRef', attrs: { blockId } }]
+      : [...content, { type: 'blockRef', attrs: { blockId } }];
+    const nextTipTap: TipTapNode = { type: 'doc', content: nextContent };
+    await api.saveDoc(projectId, targetDocId, { doc: nextTipTap });
+    dirtyDocs.current.delete(targetDocId);
+    setDocVersions((prev) => ({ ...prev, [targetDocId]: (prev[targetDocId] ?? 0) + 1 }));
+    broadcastLocalSync(projectId, 'doc');
+    await refreshAll();
+    await loadDocs();
+    setPreviewNonce((n) => n + 1);
+    scrollToAndActivate(targetDocId, true);
+  };
+
+  const handleConvertNodeToBlock = async (node: BinderNode) => {
+    if (!projectId) return;
+    if (
+      !confirm(
+        `Move "${node.title}" out of the Manuscript Tree into Reusable Content Blocks and link it cleanly?`
+      )
+    ) {
+      return;
+    }
+    const res = await api.convertNodeToBlock(projectId, node.id, { replaceInPreviousDoc: true });
+    if (res.insertedIntoDocId) {
+      dirtyDocs.current.delete(res.insertedIntoDocId);
+      setDocVersions((prev) => ({
+        ...prev,
+        [res.insertedIntoDocId!]: (prev[res.insertedIntoDocId!] ?? 0) + 1,
+      }));
+    }
+    broadcastLocalSync(projectId, 'blocks');
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+    await loadDocs();
+    setPreviewNonce((n) => n + 1);
+    if (res.insertedIntoDocId) {
+      setTimeout(() => scrollToAndActivate(res.insertedIntoDocId!, false), 60);
+    }
   };
 
   const handleDropImport = useCallback(
@@ -467,14 +653,24 @@ export function WritePage() {
         projectId={project.id}
         active="write"
         subBarLeft={
-          <button
-            type="button"
-            className={`btn btn-ghost btn-sm ${sidebarOpen ? 'active-pill' : ''}`}
-            onClick={() => setSidebarOpen((v) => !v)}
-            title="Toggle Structure Sidebar (⌘\)"
-          >
-            <PanelLeft size={14} />
-          </button>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm ${dockState.structure !== 'hidden' ? 'active-pill' : ''}`}
+              onClick={() => togglePanel('structure')}
+              title={`Toggle Structure Panel (⌘\\) — currently ${dockState.structure}`}
+            >
+              <PanelLeft size={14} /> Structure
+            </button>
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm ${dockState.blocks !== 'hidden' ? 'active-pill' : ''}`}
+              onClick={() => togglePanel('blocks')}
+              title={`Toggle Content Blocks Panel — currently ${dockState.blocks}`}
+            >
+              <Blocks size={14} /> Blocks ({blocks.length})
+            </button>
+          </div>
         }
         breadcrumb={
           <>
@@ -532,20 +728,138 @@ export function WritePage() {
       />
 
       <div className="write-layout">
-        {sidebarOpen && (
-          <StructureSidebar
-            binder={project.binder}
-            activeNodeId={effectiveActiveId}
-            totalWords={totalWords}
-            activeTemplate={activeTemplate}
-            onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
-            onInsertAfter={handleInsertAfter}
-            onInsertInside={handleInsertInside}
-            onChangeRole={handleChangeRole}
-            onReorderBinder={handleReorderBinder}
-            onDropFiles={handleDropImport}
-          />
-        )}
+        {(() => {
+          const renderDock = (side: 'left' | 'right') => {
+            const hasStructure = dockState.structure === side;
+            const hasBlocks = dockState.blocks === side;
+            if (!hasStructure && !hasBlocks) return null;
+
+            const shownPanel: PanelKey =
+              hasStructure && hasBlocks
+                ? side === 'left'
+                  ? leftTab
+                  : rightTab
+                : hasStructure
+                ? 'structure'
+                : 'blocks';
+            const oppositeSide: 'left' | 'right' = side === 'left' ? 'right' : 'left';
+
+            return (
+              <aside className={`structure-sidebar ${side === 'right' ? 'is-right-dock' : ''}`}>
+                <div className="dock-header-bar">
+                  {hasStructure && hasBlocks ? (
+                    <div className="sidebar-tabs" style={{ flex: 1, borderBottom: 'none' }}>
+                      <button
+                        type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-trithemius-panel', 'structure');
+                          e.dataTransfer.effectAllowed = 'move';
+                          setDraggingPanel('structure');
+                        }}
+                        onDragEnd={() => {
+                          setDraggingPanel(null);
+                          setHoverSnapSide(null);
+                        }}
+                        className={`sidebar-tab-btn ${shownPanel === 'structure' ? 'active' : ''}`}
+                        onClick={() => (side === 'left' ? setLeftTab('structure') : setRightTab('structure'))}
+                        title="Click to view Structure or drag tab to snap to left/right edge"
+                      >
+                        <GripVertical size={11} style={{ opacity: 0.5 }} /> Structure
+                      </button>
+                      <button
+                        type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-trithemius-panel', 'blocks');
+                          e.dataTransfer.effectAllowed = 'move';
+                          setDraggingPanel('blocks');
+                        }}
+                        onDragEnd={() => {
+                          setDraggingPanel(null);
+                          setHoverSnapSide(null);
+                        }}
+                        className={`sidebar-tab-btn ${shownPanel === 'blocks' ? 'active' : ''}`}
+                        onClick={() => (side === 'left' ? setLeftTab('blocks') : setRightTab('blocks'))}
+                        title="Click to view Blocks or drag tab to snap to left/right edge"
+                      >
+                        <GripVertical size={11} style={{ opacity: 0.5 }} /> Blocks ({blocks.length})
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      className="dock-single-title"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-trithemius-panel', shownPanel);
+                        e.dataTransfer.effectAllowed = 'move';
+                        setDraggingPanel(shownPanel);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingPanel(null);
+                        setHoverSnapSide(null);
+                      }}
+                      title="Drag to snap this panel to the left or right side"
+                    >
+                      <GripVertical size={13} style={{ opacity: 0.55 }} />
+                      {shownPanel === 'structure' ? 'Structure' : `Blocks (${blocks.length})`}
+                    </div>
+                  )}
+
+                  <div className="dock-controls">
+                    <button
+                      type="button"
+                      className="sidebar-action-btn"
+                      title={`Snap ${shownPanel === 'structure' ? 'Structure' : 'Blocks'} to ${oppositeSide} side`}
+                      onClick={() => movePanel(shownPanel, oppositeSide)}
+                    >
+                      {side === 'left' ? <PanelRight size={13} /> : <PanelLeft size={13} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="sidebar-action-btn"
+                      title={`Hide ${shownPanel === 'structure' ? 'Structure' : 'Blocks'} panel`}
+                      onClick={() => movePanel(shownPanel, 'hidden')}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {shownPanel === 'structure' ? (
+                  <StructureSidebar
+                    embedded
+                    projectId={project.id}
+                    binder={project.binder}
+                    activeNodeId={effectiveActiveId}
+                    totalWords={totalWords}
+                    activeTemplate={activeTemplate}
+                    onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
+                    onInsertAfter={handleInsertAfter}
+                    onInsertInside={handleInsertInside}
+                    onChangeRole={handleChangeRole}
+                    onReorderBinder={handleReorderBinder}
+                    onDropFiles={handleDropImport}
+                  />
+                ) : (
+                  <BlocksSidebarPanel
+                    projectId={project.id}
+                    blocks={blocks}
+                    entities={entities}
+                    blockUsage={blockUsage}
+                    activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
+                    dockSide={side}
+                    onInsertBlock={handleInsertBlockIntoActive}
+                    onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+                    onRefresh={refreshAll}
+                  />
+                )}
+              </aside>
+            );
+          };
+
+          return renderDock('left');
+        })()}
 
         <main
           className="write-main"
@@ -741,6 +1055,15 @@ export function WritePage() {
                           initialContent={docData.doc}
                           entities={entities}
                           blocks={blocks}
+                          blockDisplayMode="seamless"
+                          onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
+                          blockUsage={blockUsage}
+                          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+                          onBlockUpdated={async () => {
+                            await refreshAll();
+                            setPreviewNonce((n) => n + 1);
+                          }}
+                          pendingInsertBlock={pendingInsertBlock}
                           fontFamily={project.settings.fontFamily}
                           autoFocus={autoFocusEditor}
                           onChange={(json) => scheduleDocSave(node.id, json)}
@@ -750,6 +1073,17 @@ export function WritePage() {
                           doc={docData.doc}
                           entities={entityMap}
                           blocks={new Map(blocks.map((b) => [b.id, b]))}
+                          blockDisplayMode="seamless"
+                          blockUsage={blockUsage}
+                          onOpenBlockWindow={(blkId) =>
+                            openDedicatedWindow(
+                              `/project/${project.id}/blocks?blockId=${encodeURIComponent(blkId)}`,
+                              `trithemius-blocks-${project.id}`,
+                              1040,
+                              740
+                            )
+                          }
+                          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
                           fontFamily={project.settings.fontFamily}
                         />
                       )}
@@ -816,7 +1150,7 @@ export function WritePage() {
                       data-drop-doc-id={node.id}
                       data-drop-doc-title={node.title}
                       onDragOver={(e) => {
-                        if (!hasExternalFiles(e.dataTransfer)) return;
+                        if (!hasExternalFiles(e.dataTransfer) && !isBlockDrag(e.dataTransfer)) return;
                         e.preventDefault();
                         e.stopPropagation();
                         e.dataTransfer.dropEffect = 'copy';
@@ -827,6 +1161,20 @@ export function WritePage() {
                         if (canvasDropDocId === node.id) setCanvasDropDocId(null);
                       }}
                       onDrop={(e) => {
+                        if (e.defaultPrevented) {
+                          setCanvasDropDocId(null);
+                          return;
+                        }
+                        if (isBlockDrag(e.dataTransfer)) {
+                          const blkId = e.dataTransfer.getData('application/x-trithemius-block');
+                          if (!blkId) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setCanvasDropDocId(null);
+                          setCanvasDropAfterId(null);
+                          void handleAppendBlockToDoc(node.id, blkId);
+                          return;
+                        }
                         if (!hasExternalFiles(e.dataTransfer)) return;
                         e.preventDefault();
                         e.stopPropagation();
@@ -880,6 +1228,15 @@ export function WritePage() {
                               />
                               Page break
                             </label>
+                            <button
+                              type="button"
+                              className="inline-role-select"
+                              style={{ cursor: 'pointer' }}
+                              title="Move out of binder tree into Reusable Content Blocks and insert as a block link"
+                              onClick={() => handleConvertNodeToBlock(node)}
+                            >
+                              → Block
+                            </button>
                           </div>
                         </div>
                       ) : (
@@ -927,6 +1284,15 @@ export function WritePage() {
                           initialContent={docData.doc}
                           entities={entities}
                           blocks={blocks}
+                          blockDisplayMode={blockDisplayMode}
+                          onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
+                          blockUsage={blockUsage}
+                          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+                          onBlockUpdated={async () => {
+                            await refreshAll();
+                            setPreviewNonce((n) => n + 1);
+                          }}
+                          pendingInsertBlock={pendingInsertBlock}
                           fontFamily={project.settings.fontFamily}
                           autoFocus={autoFocusEditor}
                           onChange={(json) => scheduleDocSave(node.id, json)}
@@ -936,6 +1302,17 @@ export function WritePage() {
                           doc={docData.doc}
                           entities={entityMap}
                           blocks={new Map(blocks.map((b) => [b.id, b]))}
+                          blockDisplayMode={blockDisplayMode}
+                          blockUsage={blockUsage}
+                          onOpenBlockWindow={(blkId) =>
+                            openDedicatedWindow(
+                              `/project/${project.id}/blocks?blockId=${encodeURIComponent(blkId)}`,
+                              `trithemius-blocks-${project.id}`,
+                              1040,
+                              740
+                            )
+                          }
+                          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
                           fontFamily={project.settings.fontFamily}
                         />
                       )}
@@ -995,6 +1372,124 @@ export function WritePage() {
           )}
         </main>
 
+        {(() => {
+          const hasStructure = dockState.structure === 'right';
+          const hasBlocks = dockState.blocks === 'right';
+          if (!hasStructure && !hasBlocks) return null;
+          const shownPanel: PanelKey =
+            hasStructure && hasBlocks ? rightTab : hasStructure ? 'structure' : 'blocks';
+          return (
+            <aside className="structure-sidebar is-right-dock">
+              <div className="dock-header-bar">
+                {hasStructure && hasBlocks ? (
+                  <div className="sidebar-tabs" style={{ flex: 1, borderBottom: 'none' }}>
+                    <button
+                      type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-trithemius-panel', 'structure');
+                        e.dataTransfer.effectAllowed = 'move';
+                        setDraggingPanel('structure');
+                      }}
+                      onDragEnd={() => {
+                        setDraggingPanel(null);
+                        setHoverSnapSide(null);
+                      }}
+                      className={`sidebar-tab-btn ${shownPanel === 'structure' ? 'active' : ''}`}
+                      onClick={() => setRightTab('structure')}
+                    >
+                      <GripVertical size={11} style={{ opacity: 0.5 }} /> Structure
+                    </button>
+                    <button
+                      type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-trithemius-panel', 'blocks');
+                        e.dataTransfer.effectAllowed = 'move';
+                        setDraggingPanel('blocks');
+                      }}
+                      onDragEnd={() => {
+                        setDraggingPanel(null);
+                        setHoverSnapSide(null);
+                      }}
+                      className={`sidebar-tab-btn ${shownPanel === 'blocks' ? 'active' : ''}`}
+                      onClick={() => setRightTab('blocks')}
+                    >
+                      <GripVertical size={11} style={{ opacity: 0.5 }} /> Blocks ({blocks.length})
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    className="dock-single-title"
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-trithemius-panel', shownPanel);
+                      e.dataTransfer.effectAllowed = 'move';
+                      setDraggingPanel(shownPanel);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingPanel(null);
+                      setHoverSnapSide(null);
+                    }}
+                    title="Drag to snap this panel to left or right"
+                  >
+                    <GripVertical size={13} style={{ opacity: 0.55 }} />
+                    {shownPanel === 'structure' ? 'Structure' : `Blocks (${blocks.length})`}
+                  </div>
+                )}
+
+                <div className="dock-controls">
+                  <button
+                    type="button"
+                    className="sidebar-action-btn"
+                    title={`Snap ${shownPanel === 'structure' ? 'Structure' : 'Blocks'} to left side`}
+                    onClick={() => movePanel(shownPanel, 'left')}
+                  >
+                    <PanelLeft size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="sidebar-action-btn"
+                    title={`Hide ${shownPanel === 'structure' ? 'Structure' : 'Blocks'} panel`}
+                    onClick={() => movePanel(shownPanel, 'hidden')}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+
+              {shownPanel === 'structure' ? (
+                <StructureSidebar
+                  embedded
+                  projectId={project.id}
+                  binder={project.binder}
+                  activeNodeId={effectiveActiveId}
+                  totalWords={totalWords}
+                  activeTemplate={activeTemplate}
+                  onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
+                  onInsertAfter={handleInsertAfter}
+                  onInsertInside={handleInsertInside}
+                  onChangeRole={handleChangeRole}
+                  onReorderBinder={handleReorderBinder}
+                  onDropFiles={handleDropImport}
+                />
+              ) : (
+                <BlocksSidebarPanel
+                  projectId={project.id}
+                  blocks={blocks}
+                  entities={entities}
+                  blockUsage={blockUsage}
+                  activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
+                  dockSide="right"
+                  onInsertBlock={handleInsertBlockIntoActive}
+                  onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+                  onRefresh={refreshAll}
+                />
+              )}
+            </aside>
+          );
+        })()}
+
         {previewOpen && (
           <PrintPreviewPane
             projectId={project.id}
@@ -1007,6 +1502,36 @@ export function WritePage() {
             title="Live Print Proof"
             onClose={() => setPreviewOpen(false)}
           />
+        )}
+
+        {draggingPanel && (
+          <>
+            {(['left', 'right'] as const).map((edge) => (
+              <div
+                key={edge}
+                className={`dock-snap-zone is-${edge} ${hoverSnapSide === edge ? 'is-over' : ''}`}
+                onDragOver={(e) => {
+                  if (!isPanelDrag(e.dataTransfer)) return;
+                  e.preventDefault();
+                  setHoverSnapSide(edge);
+                }}
+                onDragLeave={() => {
+                  if (hoverSnapSide === edge) setHoverSnapSide(null);
+                }}
+                onDrop={(e) => {
+                  const panelKey = (e.dataTransfer.getData('application/x-trithemius-panel') || draggingPanel) as PanelKey | null;
+                  setDraggingPanel(null);
+                  setHoverSnapSide(null);
+                  if (panelKey === 'structure' || panelKey === 'blocks') {
+                    e.preventDefault();
+                    movePanel(panelKey, edge);
+                  }
+                }}
+              >
+                <span>Snap {draggingPanel === 'structure' ? 'Structure' : 'Blocks'} {edge}</span>
+              </div>
+            ))}
+          </>
         )}
       </div>
 

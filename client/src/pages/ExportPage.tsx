@@ -992,6 +992,13 @@ export function ExportPage() {
                   type="button"
                   className="btn btn-danger btn-sm"
                   onClick={async () => {
+                    if (
+                      !confirm(
+                        `Are you sure you want to move ${importReport.sourcePaths.length} original file(s) on disk to Trash?`
+                      )
+                    ) {
+                      return;
+                    }
                     const res = await api.trashImportedOriginals(importReport.importToken!, importReport.sourcePaths);
                     setMsg(`Moved ${res.trashed.length} original file(s) safely to Trash.`);
                     setImportReport({ ...importReport, sourcePaths: [], importToken: undefined });

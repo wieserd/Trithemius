@@ -28,6 +28,8 @@ const {
   loadEntities,
   saveBlock,
   loadBlocks,
+  convertBinderNodeToBlock,
+  computeUsageStats,
   buildResolveContext,
 } = await import('../storage/projectStore.js');
 const { tipTapToHtml, tipTapToPlainText } = await import('../convert/tiptapHtml.js');
@@ -788,4 +790,96 @@ test('12. Live Print Preview service compiles chapter/full scopes, templateOverr
   assert.equal(fullPreview.templateMeta.margins.inner, 20);
   const fullP1 = await renderPreviewPagePng(fullPreview.previewId, 1, 96);
   assert.equal(fullP1.subarray(0, 4).toString('hex'), '89504e47');
+});
+
+test('13. Modular Content Blocks: folders, multi-call usage locations, convertBinderNodeToBlock, and PDF/EPUB resolution', async () => {
+  await ensureStarterTemplates();
+  const proj = await createProject({ title: 'Modular Book', author: 'Daniel', withStarterDoc: false });
+  const { node: ch1 } = await createBinderNode(proj.id, { title: 'Chapter One', type: 'folder' });
+  const { node: intro } = await createBinderNode(proj.id, { title: 'Opening', type: 'doc', parentId: ch1.id });
+  const { node: extractable } = await createBinderNode(proj.id, {
+    title: 'Shared Callout',
+    type: 'doc',
+    parentId: ch1.id,
+    compileRole: 'continuation',
+  });
+  const { node: ch2 } = await createBinderNode(proj.id, { title: 'Chapter Two', type: 'doc' });
+
+  await saveDoc(proj.id, {
+    id: intro.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Chapter 1 start.' }] }] },
+  });
+  await saveDoc(proj.id, {
+    id: extractable.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Reusable principle defined once.' }] }],
+    },
+  });
+
+  // Convert text-only binder node to a Content Block in folder "Callouts" (auto-linked into intro)
+  const converted = await convertBinderNodeToBlock(proj.id, extractable.id, {
+    folder: 'Callouts',
+    replaceInPreviousDoc: true,
+  });
+  assert.equal(converted.block.folder, 'Callouts');
+  assert.equal(converted.insertedIntoDocId, intro.id);
+
+  // Verify node was removed from binder tree
+  const afterConvert = await loadProject(proj.id);
+  assert.equal(afterConvert.binder[0].children?.length, 1);
+  assert.equal(afterConvert.binder[0].children?.[0].id, intro.id);
+
+  // Reuse the same block twice in Chapter Two!
+  await saveDoc(proj.id, {
+    id: ch2.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [
+        { type: 'blockRef', attrs: { blockId: converted.block.id, displayMode: 'link' } },
+        { type: 'paragraph', content: [{ type: 'text', text: 'Middle text.' }] },
+        { type: 'blockRef', attrs: { blockId: converted.block.id, displayMode: 'full' } },
+      ],
+    },
+  });
+
+  // Verify multi-call usage locations with paths & per-doc counts
+  const { blockUsage } = await computeUsageStats(proj.id);
+  const stat = blockUsage[converted.block.id];
+  assert.equal(stat.count, 3);
+  assert.deepEqual(stat.docIds, [intro.id, ch2.id]);
+  assert.equal(stat.locations.length, 2);
+  assert.equal(stat.locations[0].path, 'Chapter One > Opening');
+  assert.equal(stat.locations[0].count, 1);
+  assert.equal(stat.locations[1].path, 'Chapter Two');
+  assert.equal(stat.locations[1].count, 2);
+
+  // Verify both LaTeX/PDF and EPUB resolve all call sites cleanly regardless of editor displayMode
+  const docs = await loadAllDocs(proj.id);
+  const entities = await loadEntities(proj.id);
+  const blocks = await loadBlocks(proj.id);
+  const { detail: tpl, dir } = await loadTemplate('kdp-paperback-6x9');
+  const tex = serializeProjectToLatex(afterConvert, docs, entities, blocks, tpl, { includeToc: false });
+  assert.equal((tex.match(/Reusable principle defined once\./g) ?? []).length, 3);
+
+  const { pdfBuffer } = await compileLatexToPdf(tex, tpl.engine, dir);
+  assert.equal(pdfBuffer.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  const { epubBuffer } = await compileProjectToEpub(afterConvert, docs, entities, blocks, tpl, { includeToc: false });
+  const zip = new AdmZip(epubBuffer);
+  const xhtml = zip
+    .getEntries()
+    .filter((e) => e.entryName.endsWith('.xhtml') || e.entryName.endsWith('.html'))
+    .map((e) => e.getData().toString('utf-8'))
+    .join('\n');
+  assert.equal((xhtml.match(/Reusable principle defined once\./g) ?? []).length, 3);
 });

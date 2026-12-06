@@ -127,13 +127,16 @@ export function ProjectsPage() {
 
   const handleTrashOriginals = async () => {
     if (!report?.importToken || report.sourcePaths.length === 0) return;
+    if (!confirm(`Are you sure you want to move ${report.sourcePaths.length} original item(s) to Trash?`)) {
+      return;
+    }
     const res = await api.trashImportedOriginals(report.importToken, report.sourcePaths);
     setTrashResult(`Moved ${res.trashed.length} original item(s) safely to Trash.`);
     setReport({ ...report, sourcePaths: [], importToken: undefined });
   };
 
   const handleDeleteProject = async (id: string, title: string) => {
-    if (!confirm(`Delete project "${title}" from Trithemius?`)) return;
+    if (!confirm(`Are you sure you want to delete project "${title}" from Trithemius?`)) return;
     await api.deleteProject(id);
     await load();
   };

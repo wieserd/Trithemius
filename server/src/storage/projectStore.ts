@@ -13,6 +13,7 @@ import {
   ProjectSummary,
   SectionRole,
   TipTapNode,
+  UsageStat,
 } from '../types.js';
 import { VALID_SECTION_ROLES, VALID_SEPARATORS } from '../latex/sectionRoles.js';
 import {
@@ -538,13 +539,15 @@ export async function loadBlock(projectId: string, blockId: string): Promise<Con
 
 export async function saveBlock(
   projectId: string,
-  input: { id?: string; title: string; tags?: string[]; doc?: TipTapNode }
+  input: { id?: string; title: string; folder?: string; tags?: string[]; doc?: TipTapNode }
 ): Promise<ContentBlock> {
   const id = input.id && /^[a-zA-Z0-9_-]+$/.test(input.id) ? input.id : uuidv4();
   const existing = await loadBlock(projectId, id);
+  const folderVal = input.folder !== undefined ? input.folder.trim() : existing?.folder ?? '';
   const block: ContentBlock = {
     id,
     title: input.title.trim() || existing?.title || 'Untitled Block',
+    ...(folderVal ? { folder: folderVal } : {}),
     tags: input.tags ?? existing?.tags ?? [],
     doc: input.doc ?? existing?.doc ?? emptyDoc(),
     updatedAt: new Date().toISOString(),
@@ -558,6 +561,68 @@ export async function deleteBlock(projectId: string, blockId: string): Promise<v
   await fs.rm(path.join(getProjectDir(projectId), 'blocks', `${blockId}.json`), { force: true });
 }
 
+export async function convertBinderNodeToBlock(
+  projectId: string,
+  nodeId: string,
+  options?: { folder?: string; replaceInPreviousDoc?: boolean }
+): Promise<{ project: ProjectMeta; block: ContentBlock; insertedIntoDocId: string | null }> {
+  const project = await loadProject(projectId);
+  const flatDocs: BinderNode[] = [];
+  walkBinder(project.binder, (node) => {
+    if (node.type === 'doc' || node.id === nodeId) {
+      flatDocs.push(node);
+    }
+  });
+
+  const targetIdx = flatDocs.findIndex((n) => n.id === nodeId);
+  if (targetIdx < 0) {
+    throw new Error(`Node not found in binder: ${nodeId}`);
+  }
+  const targetNode = flatDocs[targetIdx];
+
+  let prevDocNode: BinderNode | null = null;
+  if (options?.replaceInPreviousDoc !== false) {
+    for (let i = targetIdx - 1; i >= 0; i--) {
+      if (flatDocs[i].type === 'doc' && flatDocs[i].id !== nodeId) {
+        prevDocNode = flatDocs[i];
+        break;
+      }
+    }
+  }
+
+  const docData = await loadDoc(projectId, nodeId);
+  const block = await saveBlock(projectId, {
+    title: targetNode.title,
+    folder: options?.folder,
+    doc: docData.doc,
+  });
+
+  let insertedIntoDocId: string | null = null;
+  if (prevDocNode) {
+    const prevData = await loadDoc(projectId, prevDocNode.id);
+    const content = [...(prevData.doc.content ?? [])];
+    const isSingleEmptyPara =
+      content.length === 1 && content[0].type === 'paragraph' && (!content[0].content || content[0].content.length === 0);
+    const nextContent = isSingleEmptyPara
+      ? [{ type: 'blockRef', attrs: { blockId: block.id } }]
+      : [...content, { type: 'blockRef', attrs: { blockId: block.id } }];
+    await saveDoc(projectId, {
+      ...prevData,
+      doc: { type: 'doc', content: nextContent },
+    });
+    insertedIntoDocId = prevDocNode.id;
+  }
+
+  walkBinder(project.binder, (node, parentList, index) => {
+    if (node.id === nodeId) {
+      parentList.splice(index, 1);
+      return true;
+    }
+  });
+  const savedProject = await saveProject(project);
+  return { project: savedProject, block, insertedIntoDocId };
+}
+
 export function buildResolveContext(entities: Entity[], blocks: ContentBlock[]): ResolveContext {
   return {
     entities: new Map(entities.map((e) => [e.id, e])),
@@ -566,40 +631,76 @@ export function buildResolveContext(entities: Entity[], blocks: ContentBlock[]):
 }
 
 export async function computeUsageStats(projectId: string): Promise<{
-  entityUsage: Record<string, { count: number; docIds: string[] }>;
-  blockUsage: Record<string, { count: number; docIds: string[] }>;
+  entityUsage: Record<string, UsageStat>;
+  blockUsage: Record<string, UsageStat>;
 }> {
   const project = await loadProject(projectId);
   const docs = await loadAllDocs(projectId);
   const blocks = await loadBlocks(projectId);
 
-  const entityUsage: Record<string, { count: number; docIds: string[] }> = {};
-  const blockUsage: Record<string, { count: number; docIds: string[] }> = {};
+  const entityUsage: Record<string, UsageStat> = {};
+  const blockUsage: Record<string, UsageStat> = {};
 
-  const recordDoc = (ownerId: string, tiptap: TipTapNode, isDoc: boolean) => {
-    const { entityIds, blockIds } = collectRefsInDoc(tiptap);
-    for (const eid of entityIds) {
-      if (!entityUsage[eid]) entityUsage[eid] = { count: 0, docIds: [] };
-      entityUsage[eid].count++;
-      if (isDoc && !entityUsage[eid].docIds.includes(ownerId)) {
-        entityUsage[eid].docIds.push(ownerId);
+  const ensureStat = (map: Record<string, UsageStat>, id: string): UsageStat => {
+    if (!map[id]) map[id] = { count: 0, docIds: [], locations: [] };
+    return map[id];
+  };
+
+  const recordRef = (
+    map: Record<string, UsageStat>,
+    refId: string,
+    owner: { docId: string; title: string; path: string; isDoc: boolean }
+  ) => {
+    const stat = ensureStat(map, refId);
+    stat.count++;
+    if (owner.isDoc) {
+      if (!stat.docIds.includes(owner.docId)) {
+        stat.docIds.push(owner.docId);
       }
-    }
-    for (const bid of blockIds) {
-      if (!blockUsage[bid]) blockUsage[bid] = { count: 0, docIds: [] };
-      blockUsage[bid].count++;
-      if (isDoc && !blockUsage[bid].docIds.includes(ownerId)) {
-        blockUsage[bid].docIds.push(ownerId);
+      const existingLoc = stat.locations.find((l) => l.docId === owner.docId);
+      if (existingLoc) {
+        existingLoc.count++;
+      } else {
+        stat.locations.push({
+          docId: owner.docId,
+          title: owner.title,
+          path: owner.path,
+          count: 1,
+        });
       }
     }
   };
 
-  for (const node of flattenBinderDocs(project.binder, false)) {
-    const doc = docs.get(node.id);
-    if (doc) recordDoc(node.id, doc.doc, true);
-  }
+  const walkWithTrail = (nodes: BinderNode[], trail: string[]) => {
+    for (const node of nodes) {
+      const nextTrail = [...trail, node.title];
+      if (node.type === 'doc') {
+        const doc = docs.get(node.id);
+        if (doc) {
+          const { entityIds, blockIds } = collectRefsInDoc(doc.doc);
+          const owner = {
+            docId: node.id,
+            title: node.title,
+            path: nextTrail.join(' > '),
+            isDoc: true,
+          };
+          for (const eid of entityIds) recordRef(entityUsage, eid, owner);
+          for (const bid of blockIds) recordRef(blockUsage, bid, owner);
+        }
+      }
+      if (node.children && node.children.length > 0) {
+        walkWithTrail(node.children, nextTrail);
+      }
+    }
+  };
+
+  walkWithTrail(project.binder, []);
+
   for (const blk of blocks) {
-    recordDoc(blk.id, blk.doc, false);
+    const { entityIds, blockIds } = collectRefsInDoc(blk.doc);
+    const owner = { docId: blk.id, title: blk.title, path: blk.title, isDoc: false };
+    for (const eid of entityIds) recordRef(entityUsage, eid, owner);
+    for (const bid of blockIds) recordRef(blockUsage, bid, owner);
   }
 
   return { entityUsage, blockUsage };

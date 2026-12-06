@@ -81,12 +81,28 @@ export interface Entity {
   color: string;
 }
 
+export type BlockDisplayMode = 'link' | 'card' | 'seamless';
+
 export interface ContentBlock {
   id: string;
   title: string;
+  folder?: string;
   tags: string[];
   doc: TipTapNode;
   updatedAt: string;
+}
+
+export interface UsageLocation {
+  docId: string;
+  title: string;
+  path: string;
+  count: number;
+}
+
+export interface UsageStat {
+  count: number;
+  docIds: string[];
+  locations: UsageLocation[];
 }
 
 export type LatexEngine = 'xelatex' | 'lualatex' | 'pdflatex';

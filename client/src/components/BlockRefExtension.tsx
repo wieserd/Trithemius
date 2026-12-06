@@ -1,28 +1,248 @@
-import { useContext } from 'react';
+import { useContext, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, NodeViewProps } from '@tiptap/react';
-import { tipTapToPreviewText } from '../api';
+import { Blocks, ChevronDown, ExternalLink, Eye, Link2, Pencil } from 'lucide-react';
 import { EditorRegistryContext } from './EntityRefExtension';
+import { RichDocBody } from './RichBlockContent';
+import { InlineBlockEditor } from './InlineBlockEditor';
+import { BlockDisplayMode } from '../types';
 
 function BlockRefView(props: NodeViewProps) {
-  const { blocks, entities, onOpenBlockWindow } = useContext(EditorRegistryContext);
+  const {
+    projectId,
+    blocks,
+    entities,
+    blockDisplayMode,
+    blockUsage,
+    currentDocId,
+    onOpenBlockWindow,
+    onNavigateToDoc,
+    onBlockUpdated,
+  } = useContext(EditorRegistryContext);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [editingInline, setEditingInline] = useState(false);
+  const [hoverPreview, setHoverPreview] = useState(false);
+
   const blockId = String(props.node.attrs.blockId ?? '');
+  const overrideMode = String(props.node.attrs.displayMode ?? 'inherit');
   const block = blocks.get(blockId);
-  const preview = block ? tipTapToPreviewText(block.doc, entities) : 'Referenced reusable block not found.';
+  const usage = blockUsage?.[blockId];
+  const locations = usage?.locations ?? [];
+  const totalCount = usage?.count ?? 0;
+
+  const effectiveMode: BlockDisplayMode =
+    overrideMode === 'link' ? 'link' : overrideMode === 'full' ? 'card' : blockDisplayMode;
+
+  const toggleOverride = () => {
+    const nextOverride = effectiveMode === 'link' ? 'full' : 'link';
+    props.updateAttributes({ displayMode: nextOverride });
+  };
+
+  if (editingInline && block) {
+    return (
+      <NodeViewWrapper contentEditable={false}>
+        <InlineBlockEditor
+          projectId={projectId}
+          block={block}
+          onSaved={async () => {
+            await onBlockUpdated?.();
+            setEditingInline(false);
+          }}
+          onCancel={() => setEditingInline(false)}
+          onOpenWindow={onOpenBlockWindow ? () => onOpenBlockWindow(blockId) : undefined}
+        />
+      </NodeViewWrapper>
+    );
+  }
+
+  const renderUsagePopover = () => {
+    if (totalCount === 0 && locations.length === 0) return null;
+    return (
+      <div className="block-usage-anchor" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className={`block-used-pill ${totalCount > 1 ? 'is-reused' : ''}`}
+          title="Click to see where this block is used across the project"
+          onClick={() => setUsageOpen((v) => !v)}
+        >
+          <span>Used {totalCount}×</span>
+          {locations.length > 0 && <ChevronDown size={11} />}
+        </button>
+
+        {usageOpen && locations.length > 0 && (
+          <div className="block-usage-popover">
+            <div className="block-usage-popover-title">Called in {locations.length} document(s):</div>
+            {locations.map((loc) => (
+              <button
+                key={loc.docId}
+                type="button"
+                className={`block-usage-loc-btn ${loc.docId === currentDocId ? 'is-current' : ''}`}
+                onClick={() => {
+                  setUsageOpen(false);
+                  onNavigateToDoc?.(loc.docId);
+                }}
+              >
+                <span className="block-usage-loc-path">
+                  {loc.path}
+                  {loc.docId === currentDocId ? ' (this doc)' : ''}
+                </span>
+                <span className="badge">{loc.count}×</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  if (effectiveMode === 'link') {
+    return (
+      <NodeViewWrapper
+        className="block-ref-link-bar"
+        contentEditable={false}
+        onMouseEnter={() => setHoverPreview(true)}
+        onMouseLeave={() => setHoverPreview(false)}
+      >
+        <span className="block-ref-link-title">
+          <Link2 size={13} />
+          <strong>{block?.title ?? `Block ${blockId}`}</strong>
+          {block?.folder && <span className="badge">{block.folder}</span>}
+        </span>
+
+        <div className="block-ref-link-actions">
+          {renderUsagePopover()}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={toggleOverride}
+            title="Expand full block content inline"
+          >
+            <Eye size={12} /> Show Full
+          </button>
+          {block && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setHoverPreview(false);
+                setEditingInline(true);
+              }}
+              title="Edit this Content Block right here in place"
+            >
+              <Pencil size={12} /> Edit Here
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => onOpenBlockWindow?.(blockId)}
+            title="Open dedicated Content Block window"
+          >
+            <ExternalLink size={12} />
+          </button>
+        </div>
+
+        {hoverPreview && !usageOpen && block && (
+          <div className="block-hover-preview">
+            <div className="block-hover-preview-title">
+              <span>{block.title}</span>
+              {block.folder && <span className="badge">{block.folder}</span>}
+            </div>
+            <div className="block-hover-preview-body">
+              <RichDocBody doc={block.doc} entities={entities} blocks={blocks} visited={new Set([blockId])} />
+            </div>
+          </div>
+        )}
+      </NodeViewWrapper>
+    );
+  }
+
+  if (effectiveMode === 'seamless') {
+    return (
+      <NodeViewWrapper className="block-ref-seamless" contentEditable={false}>
+        <div className="block-ref-seamless-bar">
+          <span>
+            <Blocks size={11} /> {block?.title ?? blockId}
+          </span>
+          {renderUsagePopover()}
+          {block && (
+            <button
+              type="button"
+              className="sidebar-action-btn"
+              onClick={() => setEditingInline(true)}
+              title="Edit inline here"
+            >
+              <Pencil size={11} />
+            </button>
+          )}
+          <button type="button" className="sidebar-action-btn" onClick={toggleOverride} title="Collapse to link pill">
+            <Link2 size={11} />
+          </button>
+          <button
+            type="button"
+            className="sidebar-action-btn"
+            onClick={() => onOpenBlockWindow?.(blockId)}
+            title="Open source block window"
+          >
+            <ExternalLink size={11} />
+          </button>
+        </div>
+        <div className="block-ref-rich-body">
+          {block ? (
+            <RichDocBody doc={block.doc} entities={entities} blocks={blocks} visited={new Set([blockId])} />
+          ) : (
+            <p className="static-doc-placeholder">Referenced reusable block not found.</p>
+          )}
+        </div>
+      </NodeViewWrapper>
+    );
+  }
 
   return (
     <NodeViewWrapper className="block-ref-card" contentEditable={false}>
       <div className="block-ref-header">
-        <span>Reusable Block: {block?.title ?? blockId}</span>
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() => onOpenBlockWindow?.(blockId)}
-        >
-          Edit Source Block
-        </button>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <Blocks size={13} />
+          <span>{block?.title ?? blockId}</span>
+          {block?.folder && <span className="badge">{block.folder}</span>}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {renderUsagePopover()}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={toggleOverride}
+            title="Collapse this block to link view"
+          >
+            <Link2 size={12} /> Link Only
+          </button>
+          {block && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setEditingInline(true)}
+              title="Edit this Content Block right here"
+            >
+              <Pencil size={12} /> Edit Here
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => onOpenBlockWindow?.(blockId)}
+            title="Open dedicated Blocks window"
+          >
+            <ExternalLink size={12} />
+          </button>
+        </span>
       </div>
-      <div className="block-ref-preview">{preview || '(empty block)'}</div>
+      <div className="block-ref-rich-body">
+        {block ? (
+          <RichDocBody doc={block.doc} entities={entities} blocks={blocks} visited={new Set([blockId])} />
+        ) : (
+          <p className="static-doc-placeholder">Referenced reusable block not found.</p>
+        )}
+      </div>
     </NodeViewWrapper>
   );
 }
@@ -35,6 +255,7 @@ export const BlockRefExtension = Node.create({
   addAttributes() {
     return {
       blockId: { default: '' },
+      displayMode: { default: 'inherit' },
     };
   },
 
@@ -44,7 +265,10 @@ export const BlockRefExtension = Node.create({
         tag: 'div[data-block-id]',
         getAttrs: (el) => {
           if (typeof el === 'string') return false;
-          return { blockId: el.getAttribute('data-block-id') || '' };
+          return {
+            blockId: el.getAttribute('data-block-id') || '',
+            displayMode: el.getAttribute('data-display-mode') || 'inherit',
+          };
         },
       },
     ];
@@ -55,6 +279,7 @@ export const BlockRefExtension = Node.create({
       'div',
       mergeAttributes(HTMLAttributes, {
         'data-block-id': HTMLAttributes.blockId,
+        'data-display-mode': HTMLAttributes.displayMode || 'inherit',
       }),
       `Block: ${HTMLAttributes.blockId}`,
     ];

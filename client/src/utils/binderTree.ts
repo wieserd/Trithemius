@@ -21,8 +21,24 @@ export interface DropImportPayload {
 export function hasExternalFiles(dt: DataTransfer | null): boolean {
   if (!dt) return false;
   const types = Array.from(dt.types ?? []);
-  if (types.includes('application/x-trithemius-node')) return false;
+  if (
+    types.includes('application/x-trithemius-node') ||
+    types.includes('application/x-trithemius-block') ||
+    types.includes('application/x-trithemius-panel')
+  ) {
+    return false;
+  }
   return dt.files.length > 0 || types.includes('Files');
+}
+
+export function isBlockDrag(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  return Array.from(dt.types ?? []).includes('application/x-trithemius-block');
+}
+
+export function isPanelDrag(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  return Array.from(dt.types ?? []).includes('application/x-trithemius-panel');
 }
 
 export function findNodeInTree(nodes: BinderNode[], id: string): BinderNode | null {
@@ -40,6 +56,32 @@ export function isDescendant(nodes: BinderNode[], ancestorId: string, targetId: 
   const ancestor = findNodeInTree(nodes, ancestorId);
   if (!ancestor || !ancestor.children) return false;
   return Boolean(findNodeInTree(ancestor.children, targetId));
+}
+
+export function collectParentIds(nodes: BinderNode[]): string[] {
+  const ids: string[] = [];
+  for (const n of nodes) {
+    if (n.children && n.children.length > 0) {
+      ids.push(n.id);
+      ids.push(...collectParentIds(n.children));
+    }
+  }
+  return ids;
+}
+
+export function findAncestorIds(
+  nodes: BinderNode[],
+  targetId: string,
+  trail: string[] = []
+): string[] | null {
+  for (const n of nodes) {
+    if (n.id === targetId) return trail;
+    if (n.children && n.children.length > 0) {
+      const found = findAncestorIds(n.children, targetId, [...trail, n.id]);
+      if (found) return found;
+    }
+  }
+  return null;
 }
 
 function cloneTreeWithoutNode(

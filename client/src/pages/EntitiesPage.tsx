@@ -160,6 +160,7 @@ export function EntitiesPage() {
                     type="button"
                     className="btn btn-danger btn-sm"
                     onClick={async () => {
+                      if (!confirm(`Are you sure you want to delete entity "${selected.name}"?`)) return;
                       await api.deleteEntity(project.id, selected.id);
                       setSelected(null);
                       broadcastLocalSync(project.id, 'entities');

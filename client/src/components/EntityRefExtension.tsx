@@ -1,15 +1,20 @@
 import { createContext, useContext } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, NodeViewProps } from '@tiptap/react';
-import { ContentBlock, Entity } from '../types';
+import { BlockDisplayMode, ContentBlock, Entity, UsageStat } from '../types';
 
 export interface EditorRegistryValue {
   projectId: string;
   entities: Map<string, Entity>;
   blocks: Map<string, ContentBlock>;
   seamlessEntities: boolean;
+  blockDisplayMode: BlockDisplayMode;
+  blockUsage?: Record<string, UsageStat>;
+  currentDocId?: string;
   onOpenEntityWindow?: (entityId: string) => void;
   onOpenBlockWindow?: (blockId: string) => void;
+  onNavigateToDoc?: (docId: string) => void;
+  onBlockUpdated?: () => void | Promise<void>;
 }
 
 export const EditorRegistryContext = createContext<EditorRegistryValue>({
@@ -17,6 +22,7 @@ export const EditorRegistryContext = createContext<EditorRegistryValue>({
   entities: new Map(),
   blocks: new Map(),
   seamlessEntities: false,
+  blockDisplayMode: 'card',
 });
 
 function EntityRefView(props: NodeViewProps) {
