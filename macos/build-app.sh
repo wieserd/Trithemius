@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_DIR="$ROOT_DIR/dist/Trithemius.app"
+CONTENTS_DIR="$APP_DIR/Contents"
+MACOS_DIR="$CONTENTS_DIR/MacOS"
+RESOURCES_DIR="$CONTENTS_DIR/Resources"
+
+if [[ "${1:-}" != "--skip-web-build" ]]; then
+  echo "Building Trithemius web client & server..."
+  (cd "$ROOT_DIR" && npm run build)
+fi
+
+echo "Assembling macOS app bundle at $APP_DIR..."
+rm -rf "$APP_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+
+swiftc -O -swift-version 5 \
+  -framework Cocoa \
+  -framework WebKit \
+  -o "$MACOS_DIR/Trithemius" \
+  "$ROOT_DIR/macos/TrithemiusApp.swift"
+
+if [[ -f "$ROOT_DIR/macos/AppIcon.icns" ]]; then
+  cp "$ROOT_DIR/macos/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+
+sed "s|__TRITHEMIUS_CORE_PATH__|$ROOT_DIR|g" \
+  "$ROOT_DIR/macos/Info.plist.template" > "$CONTENTS_DIR/Info.plist"
+
+plutil -lint "$CONTENTS_DIR/Info.plist"
+codesign --force --deep --sign - "$APP_DIR"
+codesign -v "$APP_DIR"
+
+DOWNLOADS_APP="$HOME/Downloads/Trithemius.app"
+rm -rf "$DOWNLOADS_APP"
+ditto "$APP_DIR" "$DOWNLOADS_APP"
+codesign -v "$DOWNLOADS_APP"
+
+echo "Built macOS app cleanly: $APP_DIR"
+echo "Copied macOS app to: $DOWNLOADS_APP"

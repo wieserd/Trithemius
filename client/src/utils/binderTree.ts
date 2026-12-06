@@ -1,0 +1,125 @@
+import { BinderNode } from '../types';
+
+export interface NativeDragDetail {
+  phase: 'over' | 'leave' | 'drop';
+  x?: number;
+  y?: number;
+  count?: number;
+  paths?: string[];
+}
+
+export interface DropImportPayload {
+  files?: File[];
+  paths?: string[];
+  parentFolderId?: string;
+  afterNodeId?: string;
+  beforeNodeId?: string;
+  appendToDocId?: string;
+  splitByHeading?: boolean;
+}
+
+export function hasExternalFiles(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  const types = Array.from(dt.types ?? []);
+  if (types.includes('application/x-trithemius-node')) return false;
+  return dt.files.length > 0 || types.includes('Files');
+}
+
+export function findNodeInTree(nodes: BinderNode[], id: string): BinderNode | null {
+  for (const n of nodes) {
+    if (n.id === id) return n;
+    if (n.children) {
+      const found = findNodeInTree(n.children, id);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+export function isDescendant(nodes: BinderNode[], ancestorId: string, targetId: string): boolean {
+  const ancestor = findNodeInTree(nodes, ancestorId);
+  if (!ancestor || !ancestor.children) return false;
+  return Boolean(findNodeInTree(ancestor.children, targetId));
+}
+
+function cloneTreeWithoutNode(
+  nodes: BinderNode[],
+  removeId: string
+): { list: BinderNode[]; removed: BinderNode | null } {
+  let removed: BinderNode | null = null;
+  const list: BinderNode[] = [];
+  for (const n of nodes) {
+    if (n.id === removeId) {
+      removed = { ...n, ...(n.children ? { children: [...n.children] } : {}) };
+      continue;
+    }
+    if (n.children) {
+      const childRes = cloneTreeWithoutNode(n.children, removeId);
+      if (childRes.removed) removed = childRes.removed;
+      list.push({ ...n, children: childRes.list });
+    } else {
+      list.push({ ...n });
+    }
+  }
+  return { list, removed };
+}
+
+function insertIntoTree(
+  nodes: BinderNode[],
+  targetId: string,
+  nodeToInsert: BinderNode,
+  position: 'before' | 'after' | 'inside'
+): { list: BinderNode[]; inserted: boolean } {
+  let inserted = false;
+  const out: BinderNode[] = [];
+
+  for (const n of nodes) {
+    if (n.id === targetId) {
+      inserted = true;
+      if (position === 'before') {
+        out.push(nodeToInsert, n);
+      } else if (position === 'after') {
+        out.push(n, nodeToInsert);
+      } else {
+        out.push({
+          ...n,
+          children: [...(n.children ?? []), nodeToInsert],
+        });
+      }
+      continue;
+    }
+
+    if (n.children && !inserted) {
+      const childRes = insertIntoTree(n.children, targetId, nodeToInsert, position);
+      if (childRes.inserted) {
+        inserted = true;
+        out.push({ ...n, children: childRes.list });
+        continue;
+      }
+    }
+
+    out.push(n);
+  }
+
+  return { list: out, inserted };
+}
+
+export function moveNodeInTree(
+  binder: BinderNode[],
+  dragId: string,
+  targetId: string | null,
+  position: 'before' | 'after' | 'inside'
+): BinderNode[] {
+  if (dragId === targetId) return binder;
+  if (targetId && isDescendant(binder, dragId, targetId)) return binder;
+
+  const { list: stripped, removed } = cloneTreeWithoutNode(binder, dragId);
+  if (!removed) return binder;
+
+  if (targetId === null) {
+    return [...stripped, removed];
+  }
+
+  const { list, inserted } = insertIntoTree(stripped, targetId, removed, position);
+  return inserted ? list : binder;
+}

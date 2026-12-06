@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+client/dist/
+server/dist/
+*.tsbuildinfo
+
+# Local manuscripts & generated starter templates (starter templates recreate on startup)
+projects/
+templates/
+
+# macOS metadata
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+
+# Environment & logs
+.env
+.env.*
+*.log
+npm-debug.log*
+
+# Editor & temp files
+.vscode/
+.idea/
+*.swp
+*.tmp
+tmp/

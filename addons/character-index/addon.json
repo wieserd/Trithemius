@@ -1,0 +1,8 @@
+{
+  "id": "character-index",
+  "name": "Back-of-Book Entity Index",
+  "version": "1.0.0",
+  "description": "Builds an alphabetical index mapping every character, place, concept, and term to the chapters/sections where it appears (plain text & LaTeX).",
+  "capabilities": ["entity-index", "latex-index"],
+  "entry": "index.mjs"
+}

@@ -1,0 +1,574 @@
+import Cocoa
+import WebKit
+import Darwin
+
+final class TrithemiusWebView: WKWebView {
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func fileURLs(from sender: NSDraggingInfo) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        guard let objs = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] else {
+            return []
+        }
+        return objs.filter { $0.isFileURL }
+    }
+
+    private func viewportPoint(from sender: NSDraggingInfo) -> (Double, Double) {
+        let pt = convert(sender.draggingLocation, from: nil)
+        let y = isFlipped ? Double(pt.y) : Double(bounds.height - pt.y)
+        return (Double(pt.x), y)
+    }
+
+    private func emitNativeDrag(phase: String, payload: [String: Any]) {
+        guard let phaseData = try? JSONSerialization.data(withJSONObject: [phase]),
+              let phaseArr = String(data: phaseData, encoding: .utf8),
+              let payloadData = try? JSONSerialization.data(withJSONObject: payload),
+              let payloadJSON = String(data: payloadData, encoding: .utf8) else {
+            return
+        }
+        let phaseLit = String(phaseArr.dropFirst().dropLast())
+        let js = "window.__trithemiusNativeDrag && window.__trithemiusNativeDrag(\(phaseLit), \(payloadJSON));"
+        evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = fileURLs(from: sender)
+        if urls.isEmpty {
+            return super.draggingEntered(sender)
+        }
+        let (x, y) = viewportPoint(from: sender)
+        emitNativeDrag(phase: "over", payload: ["x": x, "y": y, "count": urls.count])
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = fileURLs(from: sender)
+        if urls.isEmpty {
+            return super.draggingUpdated(sender)
+        }
+        let (x, y) = viewportPoint(from: sender)
+        emitNativeDrag(phase: "over", payload: ["x": x, "y": y, "count": urls.count])
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if let sender = sender, fileURLs(from: sender).isEmpty {
+            super.draggingExited(sender)
+            return
+        }
+        emitNativeDrag(phase: "leave", payload: [:])
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(from: sender)
+        if urls.isEmpty {
+            return super.performDragOperation(sender)
+        }
+        let (x, y) = viewportPoint(from: sender)
+        emitNativeDrag(phase: "drop", payload: [
+            "x": x,
+            "y": y,
+            "paths": urls.map { $0.path }
+        ])
+        return true
+    }
+}
+
+final class TrithemiusWindowController: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, NSWindowDelegate {
+    let window: NSWindow
+    let webView: TrithemiusWebView
+    weak var appDelegate: AppDelegate?
+
+    init(frame: NSRect, configuration: WKWebViewConfiguration, title: String, appDelegate: AppDelegate) {
+        self.appDelegate = appDelegate
+        self.window = NSWindow(
+            contentRect: frame,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        self.window.title = title
+        self.window.isReleasedWhenClosed = false
+        self.window.backgroundColor = NSColor(calibratedRed: 0.98, green: 0.976, blue: 0.965, alpha: 1.0)
+        self.webView = TrithemiusWebView(frame: frame, configuration: configuration)
+        super.init()
+
+        self.webView.autoresizingMask = [.width, .height]
+        self.webView.uiDelegate = self
+        self.webView.navigationDelegate = self
+        self.window.delegate = self
+        self.window.contentView = self.webView
+        self.window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        webView.uiDelegate = nil
+        webView.navigationDelegate = nil
+        window.delegate = nil
+        DispatchQueue.main.async { [weak appDelegate, weak self] in
+            guard let self = self else { return }
+            appDelegate?.unregisterWindow(self)
+        }
+    }
+
+    // MARK: - Multi-window support (window.open)
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        // Allow target="_blank" PDF/blob tabs or dedicated tool windows
+        let width = windowFeatures.width?.doubleValue ?? 1080
+        let height = windowFeatures.height?.doubleValue ?? 760
+        let originX = windowFeatures.x?.doubleValue ?? Double(self.window.frame.origin.x + 36)
+        let originY = windowFeatures.y?.doubleValue ?? Double(self.window.frame.origin.y - 36)
+        let rect = NSRect(x: originX, y: max(60, originY), width: width, height: height)
+
+        guard let app = appDelegate else { return nil }
+        let child = app.createWindow(frame: rect, configuration: configuration, title: "Trithemius")
+        if let url = navigationAction.request.url {
+            child.webView.load(URLRequest(url: url))
+        }
+        return child.webView
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        window.close()
+    }
+
+    // MARK: - JS Alerts & Confirms
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "Trithemius"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "Trithemius"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        completionHandler(alert.runModal() == .alertFirstButtonReturn)
+    }
+
+    // MARK: - Downloads (.tex, .scriv.zip, .trithemius-template.zip)
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           let disp = http.value(forHTTPHeaderField: "Content-Disposition"),
+           disp.lowercased().contains("attachment") {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggestedFilename
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { resp in
+            completionHandler(resp == .OK ? panel.url : nil)
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
+    private var windows: [TrithemiusWindowController] = []
+    private var serverProcess: Process?
+    private var serverStdinPipe: Pipe?
+    private var serverURL: URL?
+    private var coreDir: URL!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        coreDir = resolveCoreDirectory()
+        setupMenuBar()
+
+        do {
+            let port = findFreePort(startingAt: 4174)
+            try startNodeServer(port: port)
+            let url = URL(string: "http://127.0.0.1:\(port)/")!
+            serverURL = url
+
+            waitForServerReady(url: url.appendingPathComponent("api/health"), timeout: 12.0) { [weak self] ok in
+                guard let self = self else { return }
+                if !ok {
+                    let alert = NSAlert()
+                    alert.alertStyle = .critical
+                    alert.messageText = "Trithemius Server Failed to Start"
+                    alert.informativeText = "Make sure Node.js is installed and `npm run build` has been run in:\n\(self.coreDir.path)"
+                    alert.runModal()
+                    NSApp.terminate(nil)
+                    return
+                }
+                self.openMainWindow()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "Unable to Launch Trithemius"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+            NSApp.terminate(nil)
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            openMainWindow()
+        }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        serverStdinPipe?.fileHandleForWriting.closeFile()
+        serverStdinPipe = nil
+        if let proc = serverProcess, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    // MARK: - Window & Configuration
+
+    private func makeConfiguration() -> WKWebViewConfiguration {
+        let config = WKWebViewConfiguration()
+        let ucc = WKUserContentController()
+        ucc.add(self, name: "trithemiusBridge")
+
+        let bridgeJS = """
+        (function() {
+          if (window.trithemiusNative) return;
+          const pending = new Map();
+          let seq = 0;
+          window.__trithemiusNativeResolve = function(id, payload) {
+            const entry = pending.get(id);
+            if (!entry) return;
+            pending.delete(id);
+            if (payload && payload.error) entry.reject(new Error(payload.error));
+            else entry.resolve(payload ? payload.result : null);
+          };
+          function callNative(action, args) {
+            return new Promise(function(resolve, reject) {
+              const id = ++seq;
+              pending.set(id, { resolve: resolve, reject: reject });
+              window.webkit.messageHandlers.trithemiusBridge.postMessage({ id: id, action: action, args: args || {} });
+            });
+          }
+          window.trithemiusNative = {
+            isNativeMacApp: true,
+            pickPaths: function(opts) { return callNative('pickPaths', opts || {}); },
+            openInBrowser: function() { return callNative('openInBrowser', {}); },
+            revealFolder: function(kind) { return callNative('revealFolder', { kind: kind || 'addons' }); }
+          };
+          window.__trithemiusNativeDrag = function(phase, detail) {
+            window.dispatchEvent(new CustomEvent('trithemius-native-drag', { detail: Object.assign({ phase: phase }, detail || {}) }));
+          };
+        })();
+        """
+        ucc.addUserScript(WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController = ucc
+        return config
+    }
+
+    @discardableResult
+    func createWindow(frame: NSRect, configuration: WKWebViewConfiguration? = nil, title: String = "Trithemius") -> TrithemiusWindowController {
+        let cfg = configuration ?? makeConfiguration()
+        let wc = TrithemiusWindowController(frame: frame, configuration: cfg, title: title, appDelegate: self)
+        windows.append(wc)
+        return wc
+    }
+
+    func unregisterWindow(_ wc: TrithemiusWindowController) {
+        windows.removeAll { $0 === wc }
+    }
+
+    @objc func openMainWindow() {
+        guard let url = serverURL else { return }
+        let frame = NSRect(x: 160, y: 120, width: 1180, height: 800)
+        let wc = createWindow(frame: frame, title: "Trithemius")
+        wc.window.center()
+        wc.webView.load(URLRequest(url: url))
+    }
+
+    // MARK: - JS Bridge Handler
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let reqId = body["id"] as? Int,
+              let action = body["action"] as? String else { return }
+        let args = body["args"] as? [String: Any] ?? [:]
+
+        switch action {
+        case "pickPaths":
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = (args["allowDirectories"] as? Bool) ?? true
+            panel.allowsMultipleSelection = (args["multiple"] as? Bool) ?? true
+            panel.treatsFilePackagesAsDirectories = false
+            panel.prompt = "Select"
+            let parentWin = message.webView?.window
+            let complete: (NSApplication.ModalResponse) -> Void = { [weak webView = message.webView] resp in
+                let paths = resp == .OK ? panel.urls.map { $0.path } : []
+                self.resolveJS(webView: webView, reqId: reqId, result: paths)
+            }
+            if let win = parentWin {
+                panel.beginSheetModal(for: win, completionHandler: complete)
+            } else {
+                complete(panel.runModal())
+            }
+
+        case "openInBrowser":
+            if let url = serverURL {
+                NSWorkspace.shared.open(url)
+            }
+            resolveJS(webView: message.webView, reqId: reqId, result: true)
+
+        case "revealFolder":
+            let kind = (args["kind"] as? String) ?? "addons"
+            revealSubfolder(named: kind)
+            resolveJS(webView: message.webView, reqId: reqId, result: true)
+
+        default:
+            resolveJS(webView: message.webView, reqId: reqId, result: nil)
+        }
+    }
+
+    private func resolveJS(webView: WKWebView?, reqId: Int, result: Any?) {
+        guard let webView = webView else { return }
+        let payload: [String: Any] = ["result": result ?? NSNull()]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async {
+            webView.evaluateJavaScript("window.__trithemiusNativeResolve(\(reqId), \(json));", completionHandler: nil)
+        }
+    }
+
+    // MARK: - Core & Node Server Management
+
+    private func resolveCoreDirectory() -> URL {
+        if let env = ProcessInfo.processInfo.environment["TRITHEMIUS_CORE_DIR"], !env.isEmpty {
+            return URL(fileURLWithPath: env)
+        }
+        if let plistPath = Bundle.main.object(forInfoDictionaryKey: "TrithemiusCorePath") as? String, !plistPath.isEmpty {
+            return URL(fileURLWithPath: plistPath)
+        }
+        // Fallback: parent of dist/Trithemius.app -> repo root
+        return Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    private func resolveNodeExecutable() -> String? {
+        let candidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
+        for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
+            return c
+        }
+        return nil
+    }
+
+    private func findFreePort(startingAt start: UInt16) -> UInt16 {
+        for candidate in start..<(start + 50) {
+            let sock = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            if sock < 0 { continue }
+            defer { Darwin.close(sock) }
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = candidate.bigEndian
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            let res = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if res == 0 {
+                return candidate
+            }
+        }
+        return start
+    }
+
+    private func startNodeServer(port: UInt16) throws {
+        guard let nodePath = resolveNodeExecutable() else {
+            throw NSError(domain: "Trithemius", code: 1, userInfo: [NSLocalizedDescriptionKey: "Node.js binary not found in /opt/homebrew/bin/node or /usr/local/bin/node."])
+        }
+        let serverEntry = coreDir.appendingPathComponent("server/dist/index.js").path
+        guard FileManager.default.fileExists(atPath: serverEntry) else {
+            throw NSError(domain: "Trithemius", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing built server at \(serverEntry). Run `npm run build` first."])
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: nodePath)
+        proc.arguments = [serverEntry]
+        proc.currentDirectoryURL = coreDir
+        let stdinPipe = Pipe()
+        proc.standardInput = stdinPipe
+        self.serverStdinPipe = stdinPipe
+        var env = ProcessInfo.processInfo.environment
+        env["PORT"] = String(port)
+        env["NODE_ENV"] = "production"
+        env["TRITHEMIUS_ROOT"] = coreDir.path
+        env["TRITHEMIUS_EXIT_ON_STDIN_CLOSE"] = "1"
+        env["PATH"] = "/opt/homebrew/bin:/Library/TeX/texbin:/usr/local/bin:/usr/bin:/bin"
+        proc.environment = env
+        try proc.run()
+        self.serverProcess = proc
+    }
+
+    private func waitForServerReady(url: URL, timeout: TimeInterval, completion: @escaping (Bool) -> Void) {
+        let deadline = Date().addingTimeInterval(timeout)
+        func probe() {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 0.8
+            URLSession.shared.dataTask(with: req) { _, resp, _ in
+                if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                    DispatchQueue.main.async { completion(true) }
+                    return
+                }
+                if Date() >= deadline {
+                    DispatchQueue.main.async { completion(false) }
+                    return
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
+                    probe()
+                }
+            }.resume()
+        }
+        probe()
+    }
+
+    // MARK: - Menu Bar
+
+    private func revealSubfolder(named name: String) {
+        let folder = coreDir.appendingPathComponent(name)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
+    }
+
+    @objc private func menuOpenInBrowser() {
+        if let url = serverURL {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func menuRevealAddons() { revealSubfolder(named: "addons") }
+    @objc private func menuRevealProjects() { revealSubfolder(named: "projects") }
+    @objc private func menuRevealTemplates() { revealSubfolder(named: "templates") }
+
+    private func setupMenuBar() {
+        let mainMenu = NSMenu()
+
+        // App Menu
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Trithemius", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Open in Web Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "B")
+        appMenu.addItem(withTitle: "Reveal Addons Folder", action: #selector(menuRevealAddons), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Reveal Projects Folder", action: #selector(menuRevealProjects), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Reveal Templates Folder", action: #selector(menuRevealTemplates), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Trithemius", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        // File Menu
+        let fileItem = NSMenuItem()
+        mainMenu.addItem(fileItem)
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(withTitle: "New Window", action: #selector(openMainWindow), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileItem.submenu = fileMenu
+
+        // Edit Menu (enables Cmd+C/V/X/Z/A inside WKWebView)
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        // Window Menu
+        let winItem = NSMenuItem()
+        mainMenu.addItem(winItem)
+        let winMenu = NSMenu(title: "Window")
+        winMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        winItem.submenu = winMenu
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = winMenu
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = AppDelegate()
+app.delegate = delegate
+app.activate(ignoringOtherApps: true)
+app.run()
