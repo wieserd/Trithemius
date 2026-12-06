@@ -8,22 +8,23 @@
 
 ## Features
 
-- **Continuous & Focused Writing:** Scroll seamlessly through your entire manuscript in **All** view with light section dividers and inline section insertion, or switch to **Focus** view for distraction-free single-section drafting.
-- **Live Structure Sidebar & Miller Columns:** Follow your current position as you scroll, jump anywhere with `⌘K`, and organize chapters, sections, and notes in a dedicated Structure view.
-- **Live Entities & Reusable Blocks:** Insert `@` entity references (characters, places, terms) that stay live across every document when renamed, and embed `/` reusable content blocks anywhere in your book.
-- **Paperback PDF & EPUB 3 Publishing:** Configure trim sizes (6×9", 5×8", A5, A4, US Letter), mirrored gutter margins, bleed, typography, and running headers via portable `.json` / `.zip` publishing templates, then compile publication-ready **PDF** (via XeLaTeX) or **EPUB 3** (via Pandoc).
-- **Scrivener 3 & Universal Import/Export:** Round-trip `.scriv` bundles cleanly and import `.txt`, `.md`, `.tex`, and `.docx` files directly into projects.
-- **Drop-In Addons & Multi-Window macOS App:** Extend Trithemius with drop-in folder addons (`addons/`) and work across dedicated native macOS windows (`Trithemius.app`).
+- **All, Focus & Paperback Print Views:** Scroll seamlessly through your manuscript in **All** view with dashed section dividers, draft in distraction-free **Focus** mode, or switch to **Print** view styled directly from your publishing template.
+- **Live `.pdf` Spread Preview:** Open a split-pane `.pdf` proof right beside your editor or template designer with 2-page verso/recto spreads, chapter or full-book scope, and mirrored margin & bleed guide overlays.
+- **Structure Sidebar, Miller Columns & Section Roles:** Track your scroll position automatically, jump anywhere with `⌘K`, reorder/nest via drag-and-drop, and assign per-item roles (**Part**, **Chapter**, **Sub-chapter**, **Text-only Part** without headline, or **Front/Back Matter**) with configurable scene separators.
+- **Live Entities & Reusable Blocks:** Insert `@` entity references (characters, places, terms) that update everywhere on rename, and embed `/` reusable content blocks anywhere in your manuscript.
+- **Print `.pdf`, `.epub` & `.tex` Publishing:** Configure trim sizes (6×9", 5×8", A5, A4, US Letter), mirrored gutter margins, bleed, typography, TOC depth, and running headers via portable `.json` / `.zip` templates, then compile publication-ready `.pdf`, `.epub`, or `.tex` files.
+- **Universal Import, Export & Drag-and-Drop:** Round-trip `.scriv` bundles and `.scriv.zip` packages cleanly, or drag-and-drop folders and `.txt`, `.md`, `.rtf`, `.tex`, `.docx`, `.odt`, `.html`, `.epub`, and `.json` files directly into existing projects.
+- **Drop-In Addons & Multi-Window App:** Extend Trithemius with drop-in folder addons (`addons/`) and work across dedicated native windows (`Trithemius.app`).
 
 ## Open Project Format
 
-Every manuscript is stored locally as plain, human-readable JSON files:
+Every manuscript is stored locally as plain, human-readable `.json` files:
 
 ```text
 projects/<project-slug>/
 ├── project.json        # Binder hierarchy, project settings & export configuration
 ├── entities.json       # Live characters, places, concepts & terms
-├── docs/<id>.json      # Section content (TipTap JSON), synopsis & notes
+├── docs/<id>.json      # Section content (structured rich-text JSON), synopsis & notes
 ├── blocks/<id>.json    # Reusable content blocks
 └── templates/<id>/     # Project-specific publishing templates
 ```
@@ -31,9 +32,10 @@ projects/<project-slug>/
 ## Requirements
 
 - **Node.js** (v20+ recommended)
-- **TeX Live (`xelatex`)** for paperback & book PDF typesetting
-- **Pandoc** for EPUB 3 compilation and universal document imports
-- **Xcode Command Line Tools (`swiftc`)** on macOS to build `Trithemius.app`
+- **`xelatex`** (`lualatex` / `pdflatex` optional) for `.pdf` book typesetting
+- **`pandoc`** for `.epub` compilation and `.docx` / `.odt` / `.md` / `.tex` / `.epub` conversion
+- **`pdftoppm` & `pdfinfo`** for live `.pdf` spread preview rendering
+- **`swiftc`** (Command Line Tools) on macOS to build `Trithemius.app`
 
 ## Getting Started
 
