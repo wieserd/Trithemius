@@ -1,33 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor, type Editor as TipTapEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import CharacterCount from '@tiptap/extension-character-count';
-import {
-  Bold,
-  Italic,
-  Underline as UnderlineIcon,
-  Heading1,
-  Heading2,
-  Heading3,
-  Quote,
-  List,
-  ListOrdered,
-  Code,
-  Minus,
-  AtSign,
-  Blocks,
-  Eye,
-  Plus,
-  User,
-} from 'lucide-react';
+import { AtSign, Blocks, Heading2, Minus, Plus, Quote, User } from 'lucide-react';
 import { BlockDisplayMode, ContentBlock, Entity, EntityKind, TipTapNode, UsageStat } from '../types';
 import { EditorRegistryContext, EntityRefExtension } from './EntityRefExtension';
 import { BlockRefExtension } from './BlockRefExtension';
 import { api, openDedicatedWindow } from '../api';
 import { broadcastLocalSync } from '../hooks/useProjectSync';
+import { BlockPickerModal } from '../features/editor/BlockPickerModal';
+import { EditorToolbar } from '../features/editor/EditorToolbar';
+import { EntityPickerModal } from '../features/editor/EntityPickerModal';
+import { SlashCommandDef, SlashCommandMenu, SlashMenuState } from '../features/editor/SlashCommandMenu';
 
 interface EditorProps {
   projectId: string;
@@ -50,24 +37,6 @@ interface EditorProps {
   placeholder?: string;
   autoFocus?: boolean;
   onChange: (doc: TipTapNode, wordCount: number) => void;
-}
-
-interface SlashCommandDef {
-  id: 'block' | 'insert-block' | 'character' | 'insert-character' | 'insert-entity' | 'heading' | 'quote' | 'divider';
-  command: string;
-  title: string;
-  description: string;
-  keywords: string[];
-  icon: ReactNode;
-}
-
-interface SlashMenuState {
-  from: number;
-  to: number;
-  query: string;
-  left: number;
-  top: number;
-  placeAbove: boolean;
 }
 
 export function Editor({
@@ -114,6 +83,7 @@ export function Editor({
     for (const e of entities) map.set(e.id, e);
     return map;
   }, [entities, localEntities]);
+
   const blockMap = useMemo(() => {
     const map = new Map<string, ContentBlock>();
     for (const b of localBlocks) map.set(b.id, b);
@@ -288,25 +258,19 @@ export function Editor({
           const cmds = slashCommandsRef.current;
           if (event.key === 'ArrowDown') {
             event.preventDefault();
-            if (cmds.length > 0) {
-              setSlashIndex((idx) => (idx + 1) % cmds.length);
-            }
+            if (cmds.length > 0) setSlashIndex((idx) => (idx + 1) % cmds.length);
             return true;
           }
           if (event.key === 'ArrowUp') {
             event.preventDefault();
-            if (cmds.length > 0) {
-              setSlashIndex((idx) => (idx - 1 + cmds.length) % cmds.length);
-            }
+            if (cmds.length > 0) setSlashIndex((idx) => (idx - 1 + cmds.length) % cmds.length);
             return true;
           }
           if (event.key === 'Enter' || event.key === 'Tab') {
             if (cmds.length > 0) {
               event.preventDefault();
               const chosen = cmds[Math.min(slashIndexRef.current, cmds.length - 1)];
-              if (chosen) {
-                void executeSlashCommandRef.current(chosen);
-              }
+              if (chosen) void executeSlashCommandRef.current(chosen);
               return true;
             }
           }
@@ -463,7 +427,6 @@ export function Editor({
     return () => window.removeEventListener('mousedown', onMouseDown);
   }, [slashMenu]);
 
-  // Reset editor content only when switching document ID
   useEffect(() => {
     if (!editor) return;
     setSlashMenu(null);
@@ -475,7 +438,6 @@ export function Editor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, editor]);
 
-  // Allow sidebar Blocks tab to insert a block reference at cursor
   useEffect(() => {
     if (!editor || !pendingInsertBlock || pendingInsertBlock.nonce === lastInsertedNonce.current) return;
     lastInsertedNonce.current = pendingInsertBlock.nonce;
@@ -486,7 +448,6 @@ export function Editor({
       .run();
   }, [editor, pendingInsertBlock]);
 
-  // Allow sidebar Entities tab to insert an entity or variant at cursor
   useEffect(() => {
     if (!editor || !pendingInsertEntity || pendingInsertEntity.nonce === lastInsertedEntityNonce.current) return;
     lastInsertedEntityNonce.current = pendingInsertEntity.nonce;
@@ -617,416 +578,64 @@ export function Editor({
         onEntityUpdated,
       }}
     >
-      <div className="editor-toolbar">
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('heading', { level: 1 }) ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
-          title="Heading 1"
-        >
-          <Heading1 size={15} />
-        </button>
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('heading', { level: 2 }) ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-          title="Heading 2"
-        >
-          <Heading2 size={15} />
-        </button>
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('heading', { level: 3 }) ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
-          title="Heading 3"
-        >
-          <Heading3 size={15} />
-        </button>
-
-        <span className="toolbar-sep" />
-
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('bold') ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleBold().run()}
-          title="Bold"
-        >
-          <Bold size={15} />
-        </button>
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('italic') ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleItalic().run()}
-          title="Italic"
-        >
-          <Italic size={15} />
-        </button>
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('underline') ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleUnderline().run()}
-          title="Underline"
-        >
-          <UnderlineIcon size={15} />
-        </button>
-
-        <span className="toolbar-sep" />
-
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('blockquote') ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleBlockquote().run()}
-          title="Quote"
-        >
-          <Quote size={15} />
-        </button>
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('bulletList') ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleBulletList().run()}
-          title="Bullet List"
-        >
-          <List size={15} />
-        </button>
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('orderedList') ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleOrderedList().run()}
-          title="Ordered List"
-        >
-          <ListOrdered size={15} />
-        </button>
-        <button
-          type="button"
-          className={`tool-btn ${editor.isActive('codeBlock') ? 'active' : ''}`}
-          onClick={() => editor.chain().focus().toggleCodeBlock().run()}
-          title="Code Block"
-        >
-          <Code size={15} />
-        </button>
-        <button
-          type="button"
-          className="tool-btn"
-          onClick={() => editor.chain().focus().setHorizontalRule().run()}
-          title="Divider"
-        >
-          <Minus size={15} />
-        </button>
-
-        <span className="toolbar-sep" />
-
-        <button
-          type="button"
-          className="tool-btn"
-          style={{ color: 'var(--accent)' }}
-          onClick={() => {
-            setPickerQuery('');
-            setEntityKindFilter('all');
-            setPickerMode('entity');
-          }}
-          title="Insert Character / Entity Variable (or type @)"
-        >
-          <AtSign size={14} /> Entity
-        </button>
-
-        {allowBlockInsertion && (
-          <>
-            <button
-              type="button"
-              className="tool-btn"
-              style={{ color: 'var(--block-accent)' }}
-              onClick={() => {
-                setPickerQuery('');
-                setPickerMode('block');
-              }}
-              title="Insert Reusable Content Block"
-            >
-              <Blocks size={14} /> Block
-            </button>
-            {onChangeBlockDisplayMode && (
-              <div className="segmented-control" title="Choose how embedded Content Blocks appear">
-                <button
-                  type="button"
-                  className={`seg-btn ${blockDisplayMode === 'link' ? 'active' : ''}`}
-                  onClick={() => onChangeBlockDisplayMode('link')}
-                >
-                  Link
-                </button>
-                <button
-                  type="button"
-                  className={`seg-btn ${blockDisplayMode === 'card' ? 'active' : ''}`}
-                  onClick={() => onChangeBlockDisplayMode('card')}
-                >
-                  Full
-                </button>
-                <button
-                  type="button"
-                  className={`seg-btn ${blockDisplayMode === 'seamless' ? 'active' : ''}`}
-                  onClick={() => onChangeBlockDisplayMode('seamless')}
-                >
-                  Flow
-                </button>
-              </div>
-            )}
-          </>
-        )}
-
-        <button
-          type="button"
-          className={`tool-btn ${seamlessEntities ? 'active' : ''}`}
-          style={{ marginLeft: 'auto' }}
-          onClick={() => setSeamlessEntities((v) => !v)}
-          title="Toggle seamless text mode for entity chips"
-        >
-          <Eye size={14} /> {seamlessEntities ? 'Seamless' : 'Chips'}
-        </button>
-      </div>
+      <EditorToolbar
+        editor={editor}
+        allowBlockInsertion={allowBlockInsertion}
+        blockDisplayMode={blockDisplayMode}
+        onChangeBlockDisplayMode={onChangeBlockDisplayMode}
+        seamlessEntities={seamlessEntities}
+        onToggleSeamlessEntities={() => setSeamlessEntities((v) => !v)}
+        onOpenEntityPicker={() => {
+          setPickerQuery('');
+          setEntityKindFilter('all');
+          setPickerMode('entity');
+        }}
+        onOpenBlockPicker={() => {
+          setPickerQuery('');
+          setPickerMode('block');
+        }}
+      />
 
       <EditorContent editor={editor} />
 
       {slashMenu && (
-        <div
-          className="slash-menu"
-          style={{
-            left: slashMenu.left,
-            top: slashMenu.top,
-            transform: slashMenu.placeAbove ? 'translateY(-100%)' : undefined,
-          }}
-        >
-          <div className="slash-menu-header">
-            <span>Slash Commands</span>
-            <span className="slash-menu-hint">↑↓ · ↵ · Esc</span>
-          </div>
-          {filteredSlashCommands.length === 0 ? (
-            <div className="slash-menu-empty">No matching command for "/{slashMenu.query}"</div>
-          ) : (
-            filteredSlashCommands.map((cmd, idx) => (
-              <button
-                key={cmd.id}
-                type="button"
-                className={`slash-menu-item ${idx === slashIndex ? 'active' : ''}`}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setSlashIndex(idx)}
-                onClick={() => void executeSlashCommand(cmd)}
-              >
-                <span className="slash-menu-icon">{cmd.icon}</span>
-                <span className="slash-menu-copy">
-                  <span className="slash-menu-title">
-                    <code>{cmd.command}</code>
-                    <span>{cmd.title}</span>
-                  </span>
-                  <span className="slash-menu-desc">{cmd.description}</span>
-                </span>
-              </button>
-            ))
-          )}
-        </div>
+        <SlashCommandMenu
+          menu={slashMenu}
+          commands={filteredSlashCommands}
+          selectedIndex={slashIndex}
+          onHoverIndex={setSlashIndex}
+          onSelect={(cmd) => void executeSlashCommand(cmd)}
+        />
       )}
 
-      {pickerMode && (
-        <div className="modal-backdrop" onClick={() => setPickerMode(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div
-              style={{
-                padding: 14,
-                borderBottom: '1px solid var(--border)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
-            >
-              <input
-                autoFocus
-                className="input"
-                placeholder={
-                  pickerMode === 'entity'
-                    ? entityKindFilter === 'character'
-                      ? 'Search character or type a new character name…'
-                      : 'Search entity or type a new name (e.g. Protagonist, Elena)…'
-                    : 'Search reusable content blocks…'
-                }
-                value={pickerQuery}
-                onChange={(e) => setPickerQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setPickerMode(null);
-                  if (e.key === 'Enter' && pickerMode === 'entity') {
-                    if (filteredEntities.length > 0) insertEntity(filteredEntities[0]);
-                    else createAndInsertEntity();
-                  } else if (e.key === 'Enter' && pickerMode === 'block' && filteredBlocks.length > 0) {
-                    insertBlock(filteredBlocks[0]);
-                  }
-                }}
-              />
-              {pickerMode === 'entity' && (
-                <div className="segmented-control" style={{ alignSelf: 'flex-start' }}>
-                  <button
-                    type="button"
-                    className={`seg-btn ${entityKindFilter === 'character' ? 'active' : ''}`}
-                    onClick={() => {
-                      setEntityKindFilter('character');
-                      setNewEntityKind('character');
-                    }}
-                  >
-                    Characters
-                  </button>
-                  <button
-                    type="button"
-                    className={`seg-btn ${entityKindFilter === 'all' ? 'active' : ''}`}
-                    onClick={() => setEntityKindFilter('all')}
-                  >
-                    All Entities
-                  </button>
-                </div>
-              )}
-            </div>
+      {pickerMode === 'entity' && (
+        <EntityPickerModal
+          query={pickerQuery}
+          onChangeQuery={setPickerQuery}
+          entityKindFilter={entityKindFilter}
+          onChangeKindFilter={setEntityKindFilter}
+          newEntityKind={newEntityKind}
+          onChangeNewEntityKind={setNewEntityKind}
+          entities={filteredEntities}
+          onInsert={insertEntity}
+          onCreateAndInsert={createAndInsertEntity}
+          onClose={() => setPickerMode(null)}
+        />
+      )}
 
-            <div style={{ maxHeight: 300, overflowY: 'auto' }}>
-              {pickerMode === 'entity' ? (
-                <>
-                  {filteredEntities.map((ent) => (
-                    <div
-                      key={ent.id}
-                      className="miller-item"
-                      style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}
-                      onClick={() => insertEntity(ent)}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <span>
-                          <strong style={{ color: ent.color }}>{ent.name}</strong>{' '}
-                          <span className="badge">{ent.kind}</span>
-                          {ent.folder && <span className="badge" style={{ marginLeft: 4 }}>{ent.folder}</span>}
-                        </span>
-                        <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Insert</span>
-                      </div>
-                      {(ent.variants?.length ?? 0) > 0 && (
-                        <div
-                          style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {ent.variants!.map((v) => (
-                            <button
-                              key={v.id}
-                              type="button"
-                              className="variant-pill"
-                              onClick={() => insertEntity(ent, v.id)}
-                            >
-                              {v.label ? `${v.label}: ` : ''}
-                              {v.value}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                  {pickerQuery.trim() && !filteredEntities.some((e) => e.name.toLowerCase() === pickerQuery.trim().toLowerCase()) && (
-                    <div
-                      style={{
-                        padding: 12,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        background: 'var(--bg)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 13 }}>Create "{pickerQuery.trim()}" as</span>
-                        <select
-                          className="select"
-                          style={{ width: 'auto', padding: '4px 8px' }}
-                          value={newEntityKind}
-                          onChange={(e) => setNewEntityKind(e.target.value as EntityKind)}
-                        >
-                          <option value="character">Character</option>
-                          <option value="place">Place</option>
-                          <option value="concept">Concept</option>
-                          <option value="term">Term</option>
-                        </select>
-                      </div>
-                      <button type="button" className="btn btn-accent btn-sm" onClick={createAndInsertEntity}>
-                        Create & Insert
-                      </button>
-                    </div>
-                  )}
-                  {filteredEntities.length === 0 && !pickerQuery.trim() && (
-                    <div style={{ padding: 20, color: 'var(--ink-muted)', fontSize: 13 }}>
-                      No entities yet. Type a name above to create one on the fly!
-                    </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  {filteredBlocks.map((blk) => {
-                    const usage = blockUsage?.[blk.id];
-                    const count = usage?.count ?? 0;
-                    const usedHere = Boolean(usage?.docIds.includes(docId));
-                    const locs = usage?.locations ?? [];
-                    return (
-                      <div
-                        key={blk.id}
-                        className="miller-item"
-                        onClick={() => insertBlock(blk)}
-                      >
-                        <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            <strong style={{ color: 'var(--block-accent)' }}>{blk.title}</strong>
-                            {blk.folder && <span className="badge">{blk.folder}</span>}
-                            {usedHere && (
-                              <span className="block-used-pill is-reused">In this doc</span>
-                            )}
-                            {count > 0 ? (
-                              <span className="block-used-pill">Used {count}×</span>
-                            ) : (
-                              <span className="badge">Unused</span>
-                            )}
-                          </span>
-                          {locs.length > 0 && (
-                            <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                              {locs.map((l) => `${l.path}${l.count > 1 ? ` (${l.count}×)` : ''}`).join(' · ')}
-                            </span>
-                          )}
-                        </span>
-                        <span style={{ fontSize: 12, color: 'var(--ink-muted)', flexShrink: 0 }}>Insert</span>
-                      </div>
-                    );
-                  })}
-                  {pickerQuery.trim() && !filteredBlocks.some((b) => b.title.toLowerCase() === pickerQuery.trim().toLowerCase()) && (
-                    <div
-                      style={{
-                        padding: 12,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        background: 'var(--bg)',
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 13 }}>Create block "{pickerQuery.trim()}" in folder</span>
-                        <input
-                          className="input"
-                          style={{ width: 130, padding: '4px 8px', fontSize: 12.5 }}
-                          placeholder="Folder (optional)"
-                          value={newBlockFolder}
-                          onChange={(e) => setNewBlockFolder(e.target.value)}
-                        />
-                      </div>
-                      <button type="button" className="btn btn-accent btn-sm" onClick={createAndInsertBlock}>
-                        Create & Insert
-                      </button>
-                    </div>
-                  )}
-                  {filteredBlocks.length === 0 && !pickerQuery.trim() && (
-                    <div style={{ padding: 20, color: 'var(--ink-muted)', fontSize: 13 }}>
-                      No reusable blocks yet. Type a block name above to create and insert one!
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
+      {pickerMode === 'block' && (
+        <BlockPickerModal
+          query={pickerQuery}
+          onChangeQuery={setPickerQuery}
+          newBlockFolder={newBlockFolder}
+          onChangeNewBlockFolder={setNewBlockFolder}
+          blocks={filteredBlocks}
+          blockUsage={blockUsage}
+          docId={docId}
+          onInsert={insertBlock}
+          onCreateAndInsert={createAndInsertBlock}
+          onClose={() => setPickerMode(null)}
+        />
       )}
     </EditorRegistryContext.Provider>
   );

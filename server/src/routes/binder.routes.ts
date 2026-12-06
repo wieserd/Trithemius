@@ -1,0 +1,250 @@
+import type { Express } from 'express';
+import { runAddonHook } from '../addons/registry.js';
+import { broadcastProjectEvent } from '../events.js';
+import {
+  VALID_BOOK_ZONES,
+  VALID_PAGE_STARTS,
+  VALID_SECTION_ROLES,
+  VALID_SEPARATORS,
+  VALID_SPECIAL_KINDS,
+} from '../latex/sectionRoles.js';
+import {
+  applyFrontMatterPreset,
+  batchUpdateBinderRole,
+  convertBinderNodeToBlock,
+  createBinderNode,
+  FrontMatterPresetId,
+  loadAllDocs,
+  loadDoc,
+  moveNodeToTrash,
+  replaceBinder,
+  replaceBookZones,
+  restoreNodeFromTrash,
+  saveDoc,
+  searchProject,
+  updateBinderNode,
+} from '../storage/projectStore.js';
+import { BookZone, ContinuationSeparator, PageStartRule, SectionRole, SpecialPageKind } from '../types.js';
+import { asyncHandler, param } from './helpers.js';
+
+export function registerBinderRoutes(app: Express): void {
+  app.post(
+    '/api/projects/:id/nodes',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const {
+        title,
+        type,
+        zone,
+        parentId,
+        afterNodeId,
+        beforeNodeId,
+        includeInCompile,
+        compileRole,
+        specialKind,
+        pageStart,
+        pageBreakBefore,
+        separatorBefore,
+      } = req.body ?? {};
+      const result = await createBinderNode(id, {
+        title: String(title ?? ''),
+        type: type === 'folder' ? 'folder' : 'doc',
+        zone: VALID_BOOK_ZONES.has(zone) ? (zone as BookZone) : undefined,
+        parentId: parentId ?? null,
+        afterNodeId: afterNodeId ?? null,
+        beforeNodeId: beforeNodeId ?? null,
+        includeInCompile,
+        compileRole: VALID_SECTION_ROLES.has(compileRole) ? (compileRole as SectionRole) : undefined,
+        specialKind: VALID_SPECIAL_KINDS.has(specialKind) ? (specialKind as SpecialPageKind) : undefined,
+        pageStart: VALID_PAGE_STARTS.has(pageStart) ? (pageStart as PageStartRule) : undefined,
+        pageBreakBefore: typeof pageBreakBefore === 'boolean' ? pageBreakBefore : undefined,
+        separatorBefore:
+          separatorBefore === 'auto' || VALID_SEPARATORS.has(separatorBefore as ContinuationSeparator)
+            ? separatorBefore
+            : undefined,
+      });
+      broadcastProjectEvent(id, 'project');
+      res.status(201).json(result);
+    })
+  );
+
+  app.patch(
+    '/api/projects/:id/nodes/:nodeId',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const {
+        title,
+        includeInCompile,
+        compileRole,
+        specialKind,
+        pageStart,
+        pageBreakBefore,
+        separatorBefore,
+      } = req.body ?? {};
+      const project = await updateBinderNode(id, param(req, 'nodeId'), {
+        title,
+        includeInCompile,
+        compileRole:
+          compileRole !== undefined && VALID_SECTION_ROLES.has(compileRole)
+            ? (compileRole as SectionRole)
+            : undefined,
+        specialKind:
+          specialKind === null
+            ? null
+            : specialKind !== undefined && VALID_SPECIAL_KINDS.has(specialKind)
+            ? (specialKind as SpecialPageKind)
+            : undefined,
+        pageStart:
+          pageStart !== undefined && VALID_PAGE_STARTS.has(pageStart)
+            ? (pageStart as PageStartRule)
+            : undefined,
+        pageBreakBefore: typeof pageBreakBefore === 'boolean' ? pageBreakBefore : undefined,
+        separatorBefore:
+          separatorBefore !== undefined &&
+          (separatorBefore === 'auto' || VALID_SEPARATORS.has(separatorBefore as ContinuationSeparator))
+            ? separatorBefore
+            : undefined,
+      });
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/nodes/:nodeId/trash',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const project = await moveNodeToTrash(id, param(req, 'nodeId'));
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/nodes/:nodeId/restore',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const project = await restoreNodeFromTrash(id, param(req, 'nodeId'));
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/nodes/:nodeId/convert-to-block',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const { folder, replaceInPreviousDoc } = req.body ?? {};
+      const result = await convertBinderNodeToBlock(id, param(req, 'nodeId'), {
+        folder: typeof folder === 'string' ? folder : undefined,
+        replaceInPreviousDoc: typeof replaceInPreviousDoc === 'boolean' ? replaceInPreviousDoc : true,
+      });
+      broadcastProjectEvent(id, 'blocks', result.block.id);
+      broadcastProjectEvent(id, 'project');
+      if (result.insertedIntoDocId) {
+        broadcastProjectEvent(id, 'doc', result.insertedIntoDocId);
+      }
+      res.status(201).json(result);
+    })
+  );
+
+  app.patch(
+    '/api/projects/:id/binder',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const { binder, frontMatter, backMatter } = req.body ?? {};
+      if (!Array.isArray(binder) && !Array.isArray(frontMatter) && !Array.isArray(backMatter)) {
+        res.status(400).json({ error: 'binder, frontMatter, or backMatter array is required' });
+        return;
+      }
+      const project =
+        Array.isArray(frontMatter) || Array.isArray(backMatter)
+          ? await replaceBookZones(id, {
+              ...(Array.isArray(frontMatter) ? { frontMatter } : {}),
+              ...(Array.isArray(binder) ? { binder } : {}),
+              ...(Array.isArray(backMatter) ? { backMatter } : {}),
+            })
+          : await replaceBinder(id, binder);
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/front-matter/preset',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const rawPreset = String(req.body?.presetId ?? 'classic-literary');
+      const presetId: FrontMatterPresetId =
+        rawPreset === 'compact-novel' || rawPreset === 'nonfiction' ? rawPreset : 'classic-literary';
+      const replace = req.body?.replace !== false;
+      const project = await applyFrontMatterPreset(id, presetId, { replace });
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/nodes/batch-role',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const { nodeIds, compileRole } = req.body ?? {};
+      if (!Array.isArray(nodeIds) || !VALID_SECTION_ROLES.has(compileRole)) {
+        res.status(400).json({ error: 'nodeIds[] and valid compileRole are required' });
+        return;
+      }
+      const project = await batchUpdateBinderRole(id, nodeIds.map(String), compileRole as SectionRole);
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.get(
+    '/api/projects/:id/docs',
+    asyncHandler(async (req, res) => {
+      const map = await loadAllDocs(param(req, 'id'));
+      const docs: Record<string, unknown> = {};
+      for (const [k, v] of map) {
+        docs[k] = v;
+      }
+      res.json({ docs });
+    })
+  );
+
+  app.get(
+    '/api/projects/:id/docs/:docId',
+    asyncHandler(async (req, res) => {
+      const doc = await loadDoc(param(req, 'id'), param(req, 'docId'));
+      res.json({ doc });
+    })
+  );
+
+  app.put(
+    '/api/projects/:id/docs/:docId',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const docId = param(req, 'docId');
+      const existing = await loadDoc(id, docId);
+      const { doc, synopsis, notes } = req.body ?? {};
+      const saved = await saveDoc(id, {
+        id: docId,
+        doc: doc ?? existing.doc,
+        synopsis: typeof synopsis === 'string' ? synopsis : existing.synopsis,
+        notes: typeof notes === 'string' ? notes : existing.notes,
+        updatedAt: new Date().toISOString(),
+      });
+      await runAddonHook(id, 'onDocumentSave', docId);
+      broadcastProjectEvent(id, 'doc', docId);
+      res.json({ doc: saved });
+    })
+  );
+
+  app.get(
+    '/api/projects/:id/search',
+    asyncHandler(async (req, res) => {
+      const q = String(req.query.q ?? '');
+      const results = await searchProject(param(req, 'id'), q);
+      res.json({ results });
+    })
+  );
+}

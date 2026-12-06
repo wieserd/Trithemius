@@ -11,22 +11,16 @@ import {
   ArrowUp,
   ArrowDown,
   Trash2,
-  RotateCcw,
-  ExternalLink,
   Columns3,
   ListTree,
-  Blocks,
   Sparkles,
 } from 'lucide-react';
 import { api, openDedicatedWindow } from '../api';
 import {
   BinderNode,
   BookZone,
-  ContinuationSeparator,
   DocumentData,
   ImportReport,
-  PageStartRule,
-  SectionRole,
   SpecialPageKind,
   TemplateDetail,
 } from '../types';
@@ -41,19 +35,11 @@ import {
   NodeContextMenu,
   collectPresentSpecialKinds,
 } from '../components/SectionActionMenu';
+import { resolveClientRole, roleBadgeText, roleLabelText } from '../utils/sectionRoles';
 import {
-  ROLE_OPTIONS,
-  SEPARATOR_OPTIONS,
-  resolveClientRole,
-  roleBadgeText,
-  roleLabelText,
-} from '../utils/sectionRoles';
-import {
-  ALL_SPECIAL_PAGE_KINDS,
   BACK_PAGE_KINDS,
   FRONT_MATTER_PRESETS,
   FRONT_PAGE_KINDS,
-  PAGE_START_OPTIONS,
   findNodeZone,
   getProjectZoneNodes,
   getSpecialKindMeta,
@@ -66,43 +52,17 @@ import {
   collectParentIds,
   hasExternalFiles,
   isDescendant,
-  moveNodeInTree,
 } from '../utils/binderTree';
-
-function findNodeById(nodes: BinderNode[], id: string): BinderNode | null {
-  for (const n of nodes) {
-    if (n.id === id) return n;
-    if (n.children) {
-      const f = findNodeById(n.children, id);
-      if (f) return f;
-    }
-  }
-  return null;
-}
-
-function findNodeDepth(nodes: BinderNode[], id: string, depth = 0): number {
-  for (const n of nodes) {
-    if (n.id === id) return depth;
-    if (n.children) {
-      const found = findNodeDepth(n.children, id, depth + 1);
-      if (found >= 0) return found;
-    }
-  }
-  return -1;
-}
-
-function moveSibling(nodes: BinderNode[], targetId: string, delta: -1 | 1): BinderNode[] {
-  const idx = nodes.findIndex((n) => n.id === targetId);
-  if (idx >= 0) {
-    const nextIdx = idx + delta;
-    if (nextIdx < 0 || nextIdx >= nodes.length) return nodes;
-    const copy = [...nodes];
-    const [item] = copy.splice(idx, 1);
-    copy.splice(nextIdx, 0, item);
-    return copy;
-  }
-  return nodes.map((n) => (n.children ? { ...n, children: moveSibling(n.children, targetId, delta) } : n));
-}
+import {
+  StructureDropTarget,
+  findNodeById,
+  findNodeDepth,
+  getItemDropPosition,
+  moveSibling,
+} from '../features/structure/structureHelpers';
+import { NodeInspectorPanel } from '../features/structure/NodeInspectorPanel';
+import { TrashPanel } from '../features/structure/TrashPanel';
+import { MillerColumnsPanel } from '../features/structure/MillerColumnsPanel';
 
 export function StructurePage() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -120,12 +80,7 @@ export function StructurePage() {
   const [notesDraft, setNotesDraft] = useState('');
   const [activeTemplate, setActiveTemplate] = useState<TemplateDetail | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<{
-    nodeId: string | null;
-    targetZone?: BookZone;
-    colParentId?: string | null;
-    position: 'before' | 'after' | 'inside';
-  } | null>(null);
+  const [dropTarget, setDropTarget] = useState<StructureDropTarget | null>(null);
   const [collapsedOutlineIds, setCollapsedOutlineIds] = useState<Set<string>>(new Set());
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [addMenu, setAddMenu] = useState<{
@@ -200,17 +155,7 @@ export function StructurePage() {
       if (nodeEl?.dataset.structNodeId) {
         const nodeId = nodeEl.dataset.structNodeId;
         const isFolder = nodeEl.dataset.structNodeType === 'folder';
-        const rect = nodeEl.getBoundingClientRect();
-        const ratio = rect.height > 0 ? (y - rect.top) / rect.height : 0.5;
-        const pos: 'before' | 'after' | 'inside' = isFolder
-          ? ratio < 0.28
-            ? 'before'
-            : ratio > 0.72
-            ? 'after'
-            : 'inside'
-          : ratio < 0.5
-          ? 'before'
-          : 'after';
+        const pos = getItemDropPosition(nodeEl, y, isFolder);
 
         if (detail.phase === 'over') {
           setDropTarget({ nodeId, position: pos });
@@ -243,8 +188,7 @@ export function StructurePage() {
         return;
       }
 
-      if (detail.phase === 'over') setDropTarget(null);
-      else if (detail.phase === 'drop') setDropTarget(null);
+      if (detail.phase === 'over' || detail.phase === 'drop') setDropTarget(null);
     };
 
     window.addEventListener('trithemius-native-drag', handler);
@@ -274,7 +218,6 @@ export function StructurePage() {
       ? t('book.backMatter')
       : t('book.manuscript');
 
-  // Build Miller columns from columnPath within the active Zone
   const columns: Array<{ title: string; parentId: string | null; items: BinderNode[] }> = [
     { title: zoneRootLabel, parentId: null, items: zoneRootNodes },
   ];
@@ -374,17 +317,6 @@ export function StructurePage() {
     broadcastLocalSync(project.id, 'doc');
   };
 
-  const getItemDropPos = (el: HTMLElement, clientY: number, isFolder: boolean): 'before' | 'after' | 'inside' => {
-    const rect = el.getBoundingClientRect();
-    const ratio = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
-    if (isFolder) {
-      if (ratio < 0.28) return 'before';
-      if (ratio > 0.72) return 'after';
-      return 'inside';
-    }
-    return ratio < 0.5 ? 'before' : 'after';
-  };
-
   const handleItemDragStart = (e: React.DragEvent, nodeId: string) => {
     e.dataTransfer.setData('application/x-trithemius-node', nodeId);
     e.dataTransfer.effectAllowed = 'move';
@@ -399,7 +331,7 @@ export function StructurePage() {
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = draggingId ? 'move' : 'copy';
-    const pos = getItemDropPos(e.currentTarget, e.clientY, item.type === 'folder');
+    const pos = getItemDropPosition(e.currentTarget, e.clientY, item.type === 'folder');
     setDropTarget({ nodeId: item.id, targetZone, position: pos });
   };
 
@@ -409,7 +341,7 @@ export function StructurePage() {
     if (!dragId && !external) return;
     e.preventDefault();
     e.stopPropagation();
-    const pos = getItemDropPos(e.currentTarget, e.clientY, item.type === 'folder');
+    const pos = getItemDropPosition(e.currentTarget, e.clientY, item.type === 'folder');
     setDraggingId(null);
     setDropTarget(null);
 
@@ -497,9 +429,7 @@ export function StructurePage() {
               )}
               {n.type === 'folder' ? <Folder size={14} /> : <FileText size={14} />}
               <span>{n.title}</span>
-              {isCollapsed && (
-                <span className="tree-child-count">({n.children!.length})</span>
-              )}
+              {isCollapsed && <span className="tree-child-count">({n.children!.length})</span>}
               {zone !== 'body' && kindMeta ? (
                 <span className="badge badge-primary" title={kindMeta.hint || kindMeta.label}>
                   {kindMeta.label}
@@ -537,10 +467,10 @@ export function StructurePage() {
               >
                 <Plus size={12} />
               </button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); handleMove(n.id, -1); }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); void handleMove(n.id, -1); }}>
                 <ArrowUp size={12} />
               </button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); handleMove(n.id, 1); }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); void handleMove(n.id, 1); }}>
                 <ArrowDown size={12} />
               </button>
               <button
@@ -570,6 +500,24 @@ export function StructurePage() {
         </div>
       );
     });
+
+  const inspectorEl = (
+    <NodeInspectorPanel
+      projectId={project.id}
+      selectedZone={selectedZone}
+      selectedNode={selectedNode}
+      selectedDepth={selectedDepth}
+      activeTemplate={activeTemplate}
+      synopsisDraft={synopsisDraft}
+      setSynopsisDraft={setSynopsisDraft}
+      notesDraft={notesDraft}
+      setNotesDraft={setNotesDraft}
+      onMove={handleMove}
+      onMoveToZone={handleMoveNodeToZone}
+      onClearSelection={() => setSelectedId(null)}
+      onSaveDetailMeta={handleSaveDetailMeta}
+    />
+  );
 
   return (
     <div className="app-shell">
@@ -682,7 +630,7 @@ export function StructurePage() {
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => handleAddNode('folder', columns[columns.length - 1]?.parentId ?? null, 'body')}
+                onClick={() => void handleAddNode('folder', columns[columns.length - 1]?.parentId ?? null, 'body')}
               >
                 <Plus size={13} /> Add Folder
               </button>
@@ -691,7 +639,7 @@ export function StructurePage() {
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() =>
-                handleAddNode(
+                void handleAddNode(
                   'doc',
                   activeZone === 'body' ? columns[columns.length - 1]?.parentId ?? null : null,
                   activeZone
@@ -703,496 +651,136 @@ export function StructurePage() {
           </div>
         </div>
 
-        {(() => {
-          const renderInspector = () => (
-            <div className="miller-detail">
-              {selectedNode ? (
-                <>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                    <div>
-                      <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--ink-muted)' }}>
-                        {selectedZone === 'front' ? t('book.frontMatter') : selectedZone === 'back' ? t('book.backMatter') : t('book.manuscript')}
-                      </div>
-                      <h3 style={{ margin: 0, fontSize: 17 }}>{selectedNode.title}</h3>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() =>
-                        openDedicatedWindow(
-                          `/project/${project.id}/write/${selectedNode.id}`,
-                          `trithemius-write-${project.id}`
-                        )
-                      }
-                    >
-                      <ExternalLink size={13} /> {t('book.openInWriter')}
-                    </button>
-                  </div>
+        {viewMode === 'columns' && (
+          <MillerColumnsPanel
+            project={project}
+            activeZone={activeZone}
+            columns={columns}
+            columnPath={columnPath}
+            selectedId={selectedId}
+            draggingId={draggingId}
+            dropTarget={dropTarget}
+            onChangeZone={(z) => {
+              setActiveZone(z);
+              setColumnPath([]);
+            }}
+            onSelectColumnItem={(depth, id) => {
+              setColumnPath([...columnPath.slice(0, depth), id]);
+              setSelectedId(id);
+            }}
+            onDragStartItem={handleItemDragStart}
+            onDragEndItem={() => {
+              setDraggingId(null);
+              setDropTarget(null);
+            }}
+            onDragOverItem={handleItemDragOver}
+            onDropItem={handleItemDrop}
+            onSetDraggingId={setDraggingId}
+            onSetDropTarget={setDropTarget}
+            onDropImport={handleDropImport}
+            inspector={inspectorEl}
+          />
+        )}
 
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-sm" onClick={() => handleMove(selectedNode.id, -1)}>
-                      <ArrowUp size={13} /> Move Up
-                    </button>
-                    <button type="button" className="btn btn-sm" onClick={() => handleMove(selectedNode.id, 1)}>
-                      <ArrowDown size={13} /> Move Down
-                    </button>
-                    <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={selectedNode.includeInCompile}
-                        onChange={async (e) => {
-                          await api.updateNode(project.id, selectedNode.id, {
-                            includeInCompile: e.target.checked,
-                          });
-                          broadcastLocalSync(project.id, 'project');
-                        }}
-                      />
-                      Include in Export / PDF
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={async () => {
-                        if (!confirm(`Are you sure you want to move "${selectedNode.title}" to Trash?`)) return;
-                        await api.trashNode(project.id, selectedNode.id);
-                        setSelectedId(null);
+        {viewMode === 'outline' && (
+          <div className="structure-outline-layout">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {(
+                [
+                  {
+                    zone: 'front' as BookZone,
+                    title: `1. ${t('book.frontMatter')}`,
+                    nodes: project.frontMatter ?? [],
+                    emptyHint: t('book.frontEmpty'),
+                  },
+                  {
+                    zone: 'body' as BookZone,
+                    title: `2. ${t('book.manuscript')}`,
+                    nodes: project.binder,
+                    emptyHint: t('book.bodyEmpty'),
+                  },
+                  {
+                    zone: 'back' as BookZone,
+                    title: `3. ${t('book.backMatter')}`,
+                    nodes: project.backMatter ?? [],
+                    emptyHint: t('book.backEmpty'),
+                  },
+                ] as const
+              ).map((sec) => {
+                const isZoneDropOver = dropTarget?.nodeId === null && dropTarget?.targetZone === sec.zone;
+                return (
+                  <section
+                    key={sec.zone}
+                    className={`zone-panel-card ${isZoneDropOver ? 'drop-inside' : ''}`}
+                    onDragOver={(e) => {
+                      if (!draggingId) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      setDropTarget({ nodeId: null, targetZone: sec.zone, position: 'after' });
+                    }}
+                    onDragLeave={() => {
+                      if (dropTarget?.nodeId === null && dropTarget?.targetZone === sec.zone) setDropTarget(null);
+                    }}
+                    onDrop={async (e) => {
+                      const dragId = e.dataTransfer.getData('application/x-trithemius-node') || draggingId;
+                      if (!dragId) return;
+                      e.preventDefault();
+                      setDraggingId(null);
+                      setDropTarget(null);
+                      const nextZones = moveNodeAcrossZones(project, dragId, sec.zone, null, 'after');
+                      if (nextZones) {
+                        await api.replaceBookZones(project.id, nextZones);
                         broadcastLocalSync(project.id, 'project');
-                      }}
-                    >
-                      <Trash2 size={13} /> Move to Trash
-                    </button>
-                    {selectedNode.type === 'doc' && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        title="Move into Reusable Content Blocks and insert as a block reference in the previous document"
-                        onClick={async () => {
-                          if (!confirm(`Convert "${selectedNode.title}" into a Reusable Content Block?`)) return;
-                          await api.convertNodeToBlock(project.id, selectedNode.id, { replaceInPreviousDoc: true });
-                          setSelectedId(null);
-                          broadcastLocalSync(project.id, 'blocks');
-                          broadcastLocalSync(project.id, 'project');
-                        }}
-                      >
-                        <Blocks size={13} /> Convert to Content Block
-                      </button>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, padding: '10px 12px', borderRadius: 8, background: 'var(--bg)', border: '1px solid var(--border)' }}>
-                    {selectedZone !== 'body' ? (
-                      <div>
-                        <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 4 }}>
-                          {t('book.pageType')}
-                        </label>
-                        <select
-                          className="select"
-                          value={selectedNode.specialKind ?? (selectedZone === 'front' ? 'custom' : 'afterword')}
-                          onChange={async (e) => {
-                            await api.updateNode(project.id, selectedNode.id, {
-                              specialKind: e.target.value as SpecialPageKind,
-                            });
-                            broadcastLocalSync(project.id, 'project');
-                          }}
-                        >
-                          {ALL_SPECIAL_PAGE_KINDS.map((opt) => (
-                            <option key={opt.kind} value={opt.kind}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                      }
+                    }}
+                  >
+                    <div className="zone-panel-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong>{sec.title}</strong>
+                        <span className="badge">{getZoneBadgeSummary(sec.zone, project, activeTemplate, t)}</span>
                       </div>
-                    ) : (
-                      <div>
-                        <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 4 }}>
-                          Compile Role ({roleLabelText(resolveClientRole(selectedNode, selectedDepth, activeTemplate))})
-                        </label>
-                        <select
-                          className="select"
-                          value={selectedNode.compileRole ?? 'auto'}
-                          onChange={async (e) => {
-                            await api.updateNode(project.id, selectedNode.id, {
-                              compileRole: e.target.value as SectionRole,
-                            });
-                            broadcastLocalSync(project.id, 'project');
-                          }}
-                        >
-                          {ROLE_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-
-                    <div>
-                      <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 4 }}>
-                        {t('write.pageStart')} (Recto / Verso)
-                      </label>
-                      <select
-                        className="select"
-                        value={
-                          selectedNode.pageStart && selectedNode.pageStart !== 'auto'
-                            ? selectedNode.pageStart
-                            : selectedNode.pageBreakBefore
-                            ? 'next'
-                            : 'auto'
-                        }
-                        onChange={async (e) => {
-                          const ps = e.target.value as PageStartRule;
-                          await api.updateNode(project.id, selectedNode.id, {
-                            pageStart: ps,
-                            pageBreakBefore: ps === 'next',
-                          });
-                          broadcastLocalSync(project.id, 'project');
-                        }}
-                      >
-                        {PAGE_START_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {t(opt.labelKey)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {selectedZone === 'body' &&
-                      resolveClientRole(selectedNode, selectedDepth, activeTemplate) === 'continuation' && (
-                        <div>
-                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 4 }}>
-                            Separator Before Part
-                          </label>
-                          <select
-                            className="select"
-                            value={selectedNode.separatorBefore ?? 'auto'}
-                            onChange={async (e) => {
-                              await api.updateNode(project.id, selectedNode.id, {
-                                separatorBefore: e.target.value as 'auto' | ContinuationSeparator,
-                              });
-                              broadcastLocalSync(project.id, 'project');
-                            }}
-                          >
-                            {SEPARATOR_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-                  </div>
-
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{t('book.moveTo')}</span>
-                    {selectedZone !== 'front' && (
-                      <button type="button" className="btn btn-sm" onClick={() => void handleMoveNodeToZone(selectedNode.id, 'front')}>
-                        → Front Matter
-                      </button>
-                    )}
-                    {selectedZone !== 'body' && (
-                      <button type="button" className="btn btn-sm" onClick={() => void handleMoveNodeToZone(selectedNode.id, 'body')}>
-                        → Manuscript
-                      </button>
-                    )}
-                    {selectedZone !== 'back' && (
-                      <button type="button" className="btn btn-sm" onClick={() => void handleMoveNodeToZone(selectedNode.id, 'back')}>
-                        → Back Matter
-                      </button>
-                    )}
-                  </div>
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 4 }}>
-                      Synopsis
-                    </label>
-                    <textarea
-                      className="textarea"
-                      rows={3}
-                      value={synopsisDraft}
-                      onChange={(e) => setSynopsisDraft(e.target.value)}
-                      onBlur={handleSaveDetailMeta}
-                      placeholder="Short summary of this section…"
-                    />
-                  </div>
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 4 }}>
-                      Private Notes
-                    </label>
-                    <textarea
-                      className="textarea"
-                      rows={4}
-                      value={notesDraft}
-                      onChange={(e) => setNotesDraft(e.target.value)}
-                      onBlur={handleSaveDetailMeta}
-                      placeholder="Notes for yourself (excluded from export)…"
-                    />
-                  </div>
-                </>
-              ) : (
-                <div style={{ color: 'var(--ink-muted)', fontSize: 14 }}>
-                  Select any section from Front Matter, Manuscript, or Back Matter to configure its page type, odd/even page start, synopsis, or book zone.
-                </div>
-              )}
-            </div>
-          );
-
-          return (
-            <>
-              {viewMode === 'columns' && (
-                <>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {(
-                      [
-                        { zone: 'front' as BookZone, label: t('book.frontMatter'), count: (project.frontMatter ?? []).length },
-                        { zone: 'body' as BookZone, label: t('book.manuscript'), count: project.binder.length },
-                        { zone: 'back' as BookZone, label: t('book.backMatter'), count: (project.backMatter ?? []).length },
-                      ] as const
-                    ).map((z) => (
-                      <button
-                        key={z.zone}
-                        type="button"
-                        className={`btn btn-sm ${activeZone === z.zone ? 'btn-accent' : ''}`}
-                        onClick={() => {
-                          setActiveZone(z.zone);
-                          setColumnPath([]);
-                        }}
-                      >
-                        {z.label} ({z.count})
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="miller-grid">
-                    {columns.map((col, depth) => {
-                      const colKey = col.parentId ?? 'root';
-                      const isColDropOver = dropTarget?.nodeId === null && dropTarget?.colParentId === colKey;
-                      return (
-                        <div
-                          key={`${activeZone}-${colKey}-${depth}`}
-                          data-miller-col-parent={colKey}
-                          className={`miller-col ${isColDropOver ? 'drop-inside' : ''}`}
-                          onDragOver={(e) => {
-                            const external = hasExternalFiles(e.dataTransfer);
-                            if (!draggingId && !external) return;
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = draggingId ? 'move' : 'copy';
-                            setDropTarget({ nodeId: null, targetZone: activeZone, colParentId: colKey, position: 'inside' });
-                          }}
-                          onDragLeave={() => {
-                            if (dropTarget?.colParentId === colKey) setDropTarget(null);
-                          }}
-                          onDrop={async (e) => {
-                            const dragId = e.dataTransfer.getData('application/x-trithemius-node') || draggingId;
-                            const external = hasExternalFiles(e.dataTransfer);
-                            if (!dragId && !external) return;
-                            e.preventDefault();
-                            setDraggingId(null);
-                            setDropTarget(null);
-                            if (dragId) {
-                              const nextZones = moveNodeAcrossZones(
-                                project,
-                                dragId,
-                                activeZone,
-                                col.parentId ?? null,
-                                col.parentId ? 'inside' : 'after'
-                              );
-                              if (nextZones) {
-                                await api.replaceBookZones(project.id, nextZones);
-                                broadcastLocalSync(project.id, 'project');
-                              }
-                              return;
-                            }
-                            if (external) {
-                              const files = Array.from(e.dataTransfer.files);
-                              if (files.length > 0) {
-                                await handleDropImport({ files, parentFolderId: col.parentId ?? undefined });
-                              }
-                            }
-                          }}
-                        >
-                          <div className="miller-col-header">
-                            <span>{col.title}</span>
-                            <span>{col.items.length}</span>
-                          </div>
-                          <div style={{ flex: 1, overflowY: 'auto' }}>
-                            {col.items.map((item) => {
-                              const isSelected = selectedId === item.id || columnPath[depth] === item.id;
-                              const dropCls = dropTarget?.nodeId === item.id ? `drop-${dropTarget.position}` : '';
-                              return (
-                                <div
-                                  key={item.id}
-                                  data-struct-node-id={item.id}
-                                  data-struct-node-type={item.type}
-                                  draggable
-                                  onDragStart={(e) => handleItemDragStart(e, item.id)}
-                                  onDragEnd={() => {
-                                    setDraggingId(null);
-                                    setDropTarget(null);
-                                  }}
-                                  onDragOver={(e) => handleItemDragOver(e, item, activeZone)}
-                                  onDragLeave={() => {
-                                    if (dropTarget?.nodeId === item.id) setDropTarget(null);
-                                  }}
-                                  onDrop={(e) => handleItemDrop(e, item, activeZone)}
-                                  className={`miller-item ${isSelected ? 'selected' : ''} ${dropCls}`}
-                                  onClick={() => {
-                                    setColumnPath([...columnPath.slice(0, depth), item.id]);
-                                    setSelectedId(item.id);
-                                  }}
-                                >
-                                  <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                                    {item.type === 'folder' ? <Folder size={14} /> : <FileText size={14} />}
-                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      {item.title}
-                                    </span>
-                                  </span>
-                                  {(item.type === 'folder' || (item.children && item.children.length > 0)) && (
-                                    <ChevronRight size={14} />
-                                  )}
-                                </div>
-                              );
-                            })}
-                            {col.items.length === 0 && (
-                              <div style={{ padding: 16, fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                                Empty — drag items or files here
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                    {renderInspector()}
-                  </div>
-                </>
-              )}
-
-              {viewMode === 'outline' && (
-                <div className="structure-outline-layout">
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                    {(
-                      [
-                        {
-                          zone: 'front' as BookZone,
-                          title: `1. ${t('book.frontMatter')}`,
-                          nodes: project.frontMatter ?? [],
-                          emptyHint: t('book.frontEmpty'),
-                        },
-                        {
-                          zone: 'body' as BookZone,
-                          title: `2. ${t('book.manuscript')}`,
-                          nodes: project.binder,
-                          emptyHint: t('book.bodyEmpty'),
-                        },
-                        {
-                          zone: 'back' as BookZone,
-                          title: `3. ${t('book.backMatter')}`,
-                          nodes: project.backMatter ?? [],
-                          emptyHint: t('book.backEmpty'),
-                        },
-                      ] as const
-                    ).map((sec) => {
-                      const isZoneDropOver = dropTarget?.nodeId === null && dropTarget?.targetZone === sec.zone;
-                      return (
-                        <section
-                          key={sec.zone}
-                          className={`zone-panel-card ${isZoneDropOver ? 'drop-inside' : ''}`}
-                          onDragOver={(e) => {
-                            if (!draggingId) return;
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = 'move';
-                            setDropTarget({ nodeId: null, targetZone: sec.zone, position: 'after' });
-                          }}
-                          onDragLeave={() => {
-                            if (dropTarget?.nodeId === null && dropTarget?.targetZone === sec.zone) setDropTarget(null);
-                          }}
-                          onDrop={async (e) => {
-                            const dragId = e.dataTransfer.getData('application/x-trithemius-node') || draggingId;
-                            if (!dragId) return;
-                            e.preventDefault();
-                            setDraggingId(null);
-                            setDropTarget(null);
-                            const nextZones = moveNodeAcrossZones(project, dragId, sec.zone, null, 'after');
-                            if (nextZones) {
-                              await api.replaceBookZones(project.id, nextZones);
-                              broadcastLocalSync(project.id, 'project');
-                            }
-                          }}
-                        >
-                          <div className="zone-panel-header">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <strong>{sec.title}</strong>
-                              <span className="badge">{getZoneBadgeSummary(sec.zone, project, activeTemplate, t)}</span>
-                            </div>
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                title={`Add to ${sec.title}`}
-                                onClick={(e) => {
-                                  const r = e.currentTarget.getBoundingClientRect();
-                                  setCtxMenu(null);
-                                  setAddMenu({ anchorRect: { x: r.left, y: r.bottom + 4 }, zone: sec.zone });
-                                }}
-                              >
-                                <Plus size={12} /> {t('book.addPage')}
-                              </button>
-                              {sec.zone === 'front' && (
-                                FRONT_MATTER_PRESETS.map((p) => (
-                                  <button
-                                    key={p.id}
-                                    type="button"
-                                    className="btn btn-sm"
-                                    title={p.description}
-                                    onClick={() => void handleApplyFrontPreset(p.id)}
-                                  >
-                                    <Sparkles size={11} /> {p.shortLabel}
-                                  </button>
-                                ))
-                              )}
-                            </div>
-                          </div>
-                          {sec.nodes.length > 0 ? (
-                            renderOutline(sec.nodes, sec.zone)
-                          ) : (
-                            <div style={{ padding: 14, fontSize: 12.5, color: 'var(--ink-muted)' }}>{sec.emptyHint}</div>
-                          )}
-                        </section>
-                      );
-                    })}
-                  </div>
-
-                  {renderInspector()}
-                </div>
-              )}
-
-              {viewMode === 'trash' && (
-                <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-                  {project.trash.length === 0 ? (
-                    <div style={{ padding: 24, color: 'var(--ink-muted)' }}>Trash is empty.</div>
-                  ) : (
-                    project.trash.map((tItem) => (
-                      <div key={tItem.id} className="miller-item">
-                        <span>{tItem.title}</span>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={async () => {
-                            await api.restoreNode(project.id, tItem.id);
-                            broadcastLocalSync(project.id, 'project');
+                          title={`Add to ${sec.title}`}
+                          onClick={(e) => {
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setCtxMenu(null);
+                            setAddMenu({ anchorRect: { x: r.left, y: r.bottom + 4 }, zone: sec.zone });
                           }}
                         >
-                          <RotateCcw size={13} /> Restore
+                          <Plus size={12} /> {t('book.addPage')}
                         </button>
+                        {sec.zone === 'front' &&
+                          FRONT_MATTER_PRESETS.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              className="btn btn-sm"
+                              title={p.description}
+                              onClick={() => void handleApplyFrontPreset(p.id)}
+                            >
+                              <Sparkles size={11} /> {p.shortLabel}
+                            </button>
+                          ))}
                       </div>
-                    ))
-                  )}
-                </div>
-              )}
-            </>
-          );
-        })()}
+                    </div>
+                    {sec.nodes.length > 0 ? (
+                      renderOutline(sec.nodes, sec.zone)
+                    ) : (
+                      <div style={{ padding: 14, fontSize: 12.5, color: 'var(--ink-muted)' }}>{sec.emptyHint}</div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+
+            {inspectorEl}
+          </div>
+        )}
+
+        {viewMode === 'trash' && <TrashPanel projectId={project.id} trash={project.trash} />}
       </main>
 
       {addMenu && (
