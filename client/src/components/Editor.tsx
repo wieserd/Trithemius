@@ -76,6 +76,7 @@ export function Editor({
   const lastInsertedNonce = useRef<number>(0);
   const lastInsertedEntityNonce = useRef<number>(0);
   const dismissedSlashPosRef = useRef<number | null>(null);
+  const knownBlockIdsRef = useRef<Set<string>>(new Set(blocks.map((b) => b.id)));
 
   const entityMap = useMemo(() => {
     const map = new Map<string, Entity>();
@@ -447,6 +448,40 @@ export function Editor({
       .insertContent({ type: 'blockRef', attrs: { blockId: pendingInsertBlock.id } })
       .run();
   }, [editor, pendingInsertBlock]);
+
+  useEffect(() => {
+    const currentIds = new Set(blocks.map((b) => b.id));
+    const removedIds = new Set<string>();
+    for (const prevId of knownBlockIdsRef.current) {
+      if (!currentIds.has(prevId)) {
+        removedIds.add(prevId);
+      }
+    }
+    knownBlockIdsRef.current = currentIds;
+
+    if (removedIds.size > 0 || currentIds.size > 0) {
+      setLocalBlocks((prev) =>
+        prev.filter((b) => !removedIds.has(b.id) && !currentIds.has(b.id))
+      );
+    }
+
+    if (removedIds.size > 0 && editor && !editor.isDestroyed) {
+      const ranges: Array<{ from: number; to: number }> = [];
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'blockRef' && removedIds.has(String(node.attrs.blockId ?? ''))) {
+          ranges.push({ from: pos, to: pos + node.nodeSize });
+        }
+      });
+      if (ranges.length > 0) {
+        const tr = editor.state.tr;
+        for (let i = ranges.length - 1; i >= 0; i--) {
+          tr.delete(ranges[i].from, ranges[i].to);
+        }
+        tr.setMeta('addToHistory', false);
+        editor.view.dispatch(tr);
+      }
+    }
+  }, [blocks, editor]);
 
   useEffect(() => {
     if (!editor || !pendingInsertEntity || pendingInsertEntity.nonce === lastInsertedEntityNonce.current) return;

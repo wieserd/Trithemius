@@ -209,6 +209,11 @@
   pointer-events: auto;
 }
 
+.block-ref-remove-btn:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
 .block-used-pill {
   display: inline-flex;
   align-items: center;

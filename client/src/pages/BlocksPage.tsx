@@ -558,13 +558,20 @@ export function BlocksPage() {
                     className="btn btn-danger btn-sm"
                     onClick={async () => {
                       const count = blockUsage[selected.id]?.count ?? 0;
-                      const note = count > 0 ? ` It is currently referenced ${count}×.` : '';
+                      const note =
+                        count > 0
+                          ? ` This will permanently delete the block and remove all ${count} instance(s) from the manuscript.`
+                          : '';
                       if (!confirm(`Are you sure you want to delete block "${selected.title}"?${note}`)) {
                         return;
                       }
-                      await api.deleteBlock(project.id, selected.id);
+                      const res = await api.deleteBlock(project.id, selected.id);
                       setSelected(null);
                       broadcastLocalSync(project.id, 'blocks');
+                      if ((res.updatedDocIds?.length ?? 0) > 0) {
+                        broadcastLocalSync(project.id, 'doc');
+                        broadcastLocalSync(project.id, 'project');
+                      }
                       await refreshAll();
                     }}
                   >

@@ -131,9 +131,13 @@ export function registerBlockRoutes(app: Express): void {
     asyncHandler(async (req, res) => {
       const id = param(req, 'id');
       const blockId = param(req, 'blockId');
-      await deleteBlock(id, blockId);
+      const result = await deleteBlock(id, blockId);
       broadcastProjectEvent(id, 'blocks', blockId);
-      res.json({ ok: true });
+      if (result.updatedDocIds.length > 0) {
+        broadcastProjectEvent(id, 'doc');
+        broadcastProjectEvent(id, 'project');
+      }
+      res.json({ ok: true, ...result });
     })
   );
 }

@@ -4,16 +4,13 @@ import {
   Search,
   ChevronRight,
   PanelLeft,
-  PanelRight,
   ScrollText,
   FileText,
   BookOpen,
   Plus,
   FolderPlus,
   Blocks,
-  GripVertical,
   Users,
-  X,
 } from 'lucide-react';
 import { api, openDedicatedWindow, tipTapToPreviewText } from '../api';
 import {
@@ -30,97 +27,26 @@ import {
 } from '../types';
 import { broadcastLocalSync, useProjectSync } from '../hooks/useProjectSync';
 import { useI18n } from '../i18n';
-import { Editor } from '../components/Editor';
-import { StaticDocView } from '../components/StaticDocView';
-import { StructureSidebar } from '../components/StructureSidebar';
-import { BlocksSidebarPanel } from '../components/BlocksSidebarPanel';
-import { EntitiesSidebarPanel } from '../components/EntitiesSidebarPanel';
 import { ProjectTopBar } from '../components/ProjectTopBar';
 import { QuickJumpModal } from '../components/QuickJumpModal';
 import { ImportToast } from '../components/ImportToast';
 import { PrintPreviewPane } from '../components/PrintPreviewPane';
-import {
-  AutoEntitySectionCard,
-  BlankPageCard,
-  PageStartPillSelect,
-  TitlePageCard,
-  TocPreviewCard,
-} from '../components/SpecialPageCards';
 import { InsertNodePayload } from '../components/SectionActionMenu';
-import { ROLE_OPTIONS, resolveClientRole, roleLabelText } from '../utils/sectionRoles';
+import { resolveClientRole } from '../utils/sectionRoles';
+import { resolveBookTitle } from '../utils/bookStructure';
+import { DropImportPayload, NativeDragDetail, hasExternalFiles } from '../utils/binderTree';
 import {
-  getSpecialKindMeta,
-  resolveBookTitle,
-} from '../utils/bookStructure';
-import {
-  DropImportPayload,
-  NativeDragDetail,
-  hasExternalFiles,
-  isBlockDrag,
-  isEntityDrag,
-  isPanelDrag,
-} from '../utils/binderTree';
-
-type DockSide = 'left' | 'right' | 'hidden';
-type PanelKey = 'structure' | 'blocks' | 'entities';
-
-interface DockState {
-  structure: DockSide;
-  blocks: DockSide;
-  entities: DockSide;
-  lastSide: { structure: 'left' | 'right'; blocks: 'left' | 'right'; entities: 'left' | 'right' };
-}
-
-function loadInitialDockState(): DockState {
-  try {
-    const raw = localStorage.getItem('trithemius-panel-dock');
-    if (raw) {
-      const p = JSON.parse(raw) as Partial<DockState>;
-      return {
-        structure: p.structure === 'right' || p.structure === 'hidden' ? p.structure : 'left',
-        blocks: p.blocks === 'right' || p.blocks === 'hidden' ? p.blocks : 'left',
-        entities: p.entities === 'right' || p.entities === 'hidden' ? p.entities : 'left',
-        lastSide: {
-          structure: p.lastSide?.structure === 'right' ? 'right' : 'left',
-          blocks: p.lastSide?.blocks === 'right' ? 'right' : 'left',
-          entities: p.lastSide?.entities === 'right' ? 'right' : 'left',
-        },
-      };
-    }
-  } catch {
-    // ignore
-  }
-  return {
-    structure: 'left',
-    blocks: 'left',
-    entities: 'left',
-    lastSide: { structure: 'left', blocks: 'left', entities: 'left' },
-  };
-}
-
-interface FlatItem {
-  node: BinderNode;
-  zone: BookZone;
-  depth: number;
-  trail: BinderNode[];
-}
-
-function flattenBinder(nodes: BinderNode[], zone: BookZone, depth = 0, trail: BinderNode[] = []): FlatItem[] {
-  const out: FlatItem[] = [];
-  for (const n of nodes) {
-    const nextTrail = [...trail, n];
-    out.push({ node: n, zone, depth, trail: nextTrail });
-    if (n.children && n.children.length > 0) {
-      out.push(...flattenBinder(n.children, zone, depth + 1, nextTrail));
-    }
-  }
-  return out;
-}
-
-function countWordsSimple(text: string): number {
-  const t = text.trim();
-  return t ? t.split(/\s+/).length : 0;
-}
+  DockSide,
+  DockState,
+  PanelKey,
+  countWordsSimple,
+  flattenBinder,
+  loadInitialDockState,
+  removeSingleBlockRefFromTipTap,
+} from '../features/write/writeHelpers';
+import { DockSidebarRail, DockSnapOverlay } from '../features/write/DockSidebarRail';
+import { DropImportOverlay } from '../features/write/DropImportOverlay';
+import { WriteSectionItem } from '../features/write/WriteSectionItem';
 
 export function WritePage() {
   const { projectId, docId } = useParams<{ projectId: string; docId?: string }>();
@@ -180,6 +106,7 @@ export function WritePage() {
   const programmaticScrollUntil = useRef<number>(0);
   const docsMapRef = useRef(docsMap);
   docsMapRef.current = docsMap;
+  const knownBlockIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     try {
@@ -215,6 +142,7 @@ export function WritePage() {
   };
 
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
+  const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
 
   const flatItems = useMemo(() => {
     if (!project) return [];
@@ -260,6 +188,22 @@ export function WritePage() {
   useEffect(() => {
     loadDocs();
   }, [loadDocs, project?.updatedAt]);
+
+  useEffect(() => {
+    const currentIds = new Set(blocks.map((b) => b.id));
+    let anyRemoved = false;
+    for (const prevId of knownBlockIdsRef.current) {
+      if (!currentIds.has(prevId)) {
+        anyRemoved = true;
+        break;
+      }
+    }
+    knownBlockIdsRef.current = currentIds;
+    if (anyRemoved) {
+      void loadDocs();
+      setPreviewNonce((n) => n + 1);
+    }
+  }, [blocks, loadDocs]);
 
   useEffect(() => {
     if (!projectId || !project) return;
@@ -626,6 +570,34 @@ export function WritePage() {
     scrollToAndActivate(targetDocId, true);
   };
 
+  const handleRemoveBlockRefFromDoc = async (
+    targetDocId: string,
+    blockId: string,
+    occurrenceIndex: number
+  ) => {
+    if (!projectId) return;
+    const existing = docsMapRef.current[targetDocId] ?? (await api.getDoc(projectId, targetDocId)).doc;
+    const { doc: nextTipTap, removed } = removeSingleBlockRefFromTipTap(
+      existing.doc,
+      blockId,
+      occurrenceIndex
+    );
+    if (!removed) return;
+    await api.saveDoc(projectId, targetDocId, { doc: nextTipTap });
+    dirtyDocs.current.delete(targetDocId);
+    setDocsMap((prev) => ({
+      ...prev,
+      [targetDocId]: {
+        ...(prev[targetDocId] ?? existing),
+        doc: nextTipTap,
+      },
+    }));
+    setDocVersions((prev) => ({ ...prev, [targetDocId]: (prev[targetDocId] ?? 0) + 1 }));
+    broadcastLocalSync(projectId, 'doc');
+    await refreshAll();
+    setPreviewNonce((n) => n + 1);
+  };
+
   const handleConvertNodeToBlock = async (node: BinderNode) => {
     if (!projectId) return;
     if (
@@ -905,154 +877,41 @@ export function WritePage() {
       />
 
       <div className="write-layout">
-        {(() => {
-          const panelTitle = (p: PanelKey) =>
-            p === 'structure'
-              ? 'Structure'
-              : p === 'blocks'
-              ? `Blocks (${blocks.length})`
-              : `Entities (${entities.length})`;
-
-          const renderDock = (side: 'left' | 'right') => {
-            const visiblePanels: PanelKey[] = (['structure', 'blocks', 'entities'] as PanelKey[]).filter(
-              (p) => dockState[p] === side
-            );
-            if (visiblePanels.length === 0) return null;
-
-            const activeTab = side === 'left' ? leftTab : rightTab;
-            const shownPanel: PanelKey = visiblePanels.includes(activeTab) ? activeTab : visiblePanels[0];
-            const oppositeSide: 'left' | 'right' = side === 'left' ? 'right' : 'left';
-
-            return (
-              <aside className={`structure-sidebar ${side === 'right' ? 'is-right-dock' : ''}`}>
-                <div className="dock-header-bar">
-                  {visiblePanels.length > 1 ? (
-                    <div
-                      className="sidebar-tabs"
-                      style={{
-                        flex: 1,
-                        borderBottom: 'none',
-                        gridTemplateColumns: `repeat(${visiblePanels.length}, 1fr)`,
-                      }}
-                    >
-                      {visiblePanels.map((p) => (
-                        <button
-                          key={p}
-                          type="button"
-                          draggable
-                          onDragStart={(e) => {
-                            e.dataTransfer.setData('application/x-trithemius-panel', p);
-                            e.dataTransfer.effectAllowed = 'move';
-                            setDraggingPanel(p);
-                          }}
-                          onDragEnd={() => {
-                            setDraggingPanel(null);
-                            setHoverSnapSide(null);
-                          }}
-                          className={`sidebar-tab-btn ${shownPanel === p ? 'active' : ''}`}
-                          onClick={() => (side === 'left' ? setLeftTab(p) : setRightTab(p))}
-                          title={`Click to view ${panelTitle(p)} or drag tab to snap to left/right edge`}
-                        >
-                          <GripVertical size={11} style={{ opacity: 0.5 }} /> {panelTitle(p)}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <div
-                      className="dock-single-title"
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData('application/x-trithemius-panel', shownPanel);
-                        e.dataTransfer.effectAllowed = 'move';
-                        setDraggingPanel(shownPanel);
-                      }}
-                      onDragEnd={() => {
-                        setDraggingPanel(null);
-                        setHoverSnapSide(null);
-                      }}
-                      title="Drag to snap this panel to the left or right side"
-                    >
-                      <GripVertical size={13} style={{ opacity: 0.55 }} />
-                      {panelTitle(shownPanel)}
-                    </div>
-                  )}
-
-                  <div className="dock-controls">
-                    <button
-                      type="button"
-                      className="sidebar-action-btn"
-                      title={`Snap ${panelTitle(shownPanel)} to ${oppositeSide} side`}
-                      onClick={() => movePanel(shownPanel, oppositeSide)}
-                    >
-                      {side === 'left' ? <PanelRight size={13} /> : <PanelLeft size={13} />}
-                    </button>
-                    <button
-                      type="button"
-                      className="sidebar-action-btn"
-                      title={`Hide ${panelTitle(shownPanel)} panel`}
-                      onClick={() => movePanel(shownPanel, 'hidden')}
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                </div>
-
-                {shownPanel === 'structure' ? (
-                  <StructureSidebar
-                    embedded
-                    projectId={project.id}
-                    project={project}
-                    frontMatter={project.frontMatter}
-                    binder={project.binder}
-                    backMatter={project.backMatter}
-                    activeNodeId={effectiveActiveId}
-                    totalWords={totalWords}
-                    activeTemplate={activeTemplate}
-                    onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
-                    onInsertAfter={handleInsertAfter}
-                    onInsertInside={handleInsertInside}
-                    onCreateZoneNode={handleCreateZoneNode}
-                    onInsertItem={handleInsertItem}
-                    onTrashNode={handleTrashNode}
-                    onApplyFrontPreset={handleApplyFrontPreset}
-                    onChangeRole={handleChangeRole}
-                    onChangePageStart={handleChangePageStart}
-                    onReorderBinder={handleReorderBinder}
-                    onReorderZones={handleReorderZones}
-                    onDropFiles={handleDropImport}
-                  />
-                ) : shownPanel === 'blocks' ? (
-                  <BlocksSidebarPanel
-                    projectId={project.id}
-                    blocks={blocks}
-                    entities={entities}
-                    blockUsage={blockUsage}
-                    activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
-                    dockSide={side}
-                    onInsertBlock={handleInsertBlockIntoActive}
-                    onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                    onRefresh={refreshAll}
-                  />
-                ) : (
-                  <EntitiesSidebarPanel
-                    projectId={project.id}
-                    entities={entities}
-                    blocks={blocks}
-                    entityUsage={entityUsage}
-                    activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
-                    orderedDocIds={orderedDocIds}
-                    dockSide={side}
-                    onInsertEntity={handleInsertEntityIntoActive}
-                    onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                    onRefresh={refreshAll}
-                  />
-                )}
-              </aside>
-            );
-          };
-
-          return renderDock('left');
-        })()}
+        <DockSidebarRail
+          side="left"
+          dockState={dockState}
+          activeTab={leftTab}
+          setActiveTab={setLeftTab}
+          setDraggingPanel={setDraggingPanel}
+          setHoverSnapSide={setHoverSnapSide}
+          movePanel={movePanel}
+          project={project}
+          entities={entities}
+          blocks={blocks}
+          entityUsage={entityUsage}
+          blockUsage={blockUsage}
+          effectiveActiveId={effectiveActiveId}
+          activeEditableDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
+          orderedDocIds={orderedDocIds}
+          totalWords={totalWords}
+          activeTemplate={activeTemplate}
+          onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
+          onInsertAfter={handleInsertAfter}
+          onInsertInside={handleInsertInside}
+          onCreateZoneNode={handleCreateZoneNode}
+          onInsertItem={handleInsertItem}
+          onTrashNode={handleTrashNode}
+          onApplyFrontPreset={handleApplyFrontPreset}
+          onChangeRole={handleChangeRole}
+          onChangePageStart={handleChangePageStart}
+          onReorderBinder={handleReorderBinder}
+          onReorderZones={handleReorderZones}
+          onDropFiles={handleDropImport}
+          onInsertBlock={handleInsertBlockIntoActive}
+          onInsertEntity={handleInsertEntityIntoActive}
+          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+          onRefresh={refreshAll}
+        />
 
         <main
           className="write-main"
@@ -1084,41 +943,6 @@ export function WritePage() {
             </div>
           ) : (
             (() => {
-              const renderDivider = (afterId: string) => (
-                <div
-                  data-drop-after-id={afterId}
-                  className={`insert-between ${canvasDropAfterId === afterId ? 'is-drop-target' : ''}`}
-                  onDragOver={(e) => {
-                    if (!hasExternalFiles(e.dataTransfer)) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    e.dataTransfer.dropEffect = 'copy';
-                    setCanvasDropAfterId(afterId);
-                    setCanvasDropDocId(null);
-                  }}
-                  onDragLeave={() => {
-                    if (canvasDropAfterId === afterId) setCanvasDropAfterId(null);
-                  }}
-                  onDrop={(e) => {
-                    if (!hasExternalFiles(e.dataTransfer)) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setCanvasDropAfterId(null);
-                    setCanvasDropDocId(null);
-                    const files = Array.from(e.dataTransfer.files);
-                    if (files.length > 0) handleDropImport({ files, afterNodeId: afterId });
-                  }}
-                >
-                  <button
-                    type="button"
-                    className="insert-between-btn"
-                    onClick={() => handleInsertAfter(afterId)}
-                  >
-                    <Plus size={12} /> Insert section here
-                  </button>
-                </div>
-              );
-
               let chapterCounter = 0;
               let hasPrintContent = false;
 
@@ -1134,14 +958,6 @@ export function WritePage() {
                 const thisChapterNumber = chapterCounter;
                 const hadContentBefore = hasPrintContent;
                 hasPrintContent = true;
-                const kindMeta = zone !== 'body' ? getSpecialKindMeta(node.specialKind) : undefined;
-                const isSpecialAutoCard =
-                  node.specialKind === 'title-page' ||
-                  node.specialKind === 'toc' ||
-                  node.specialKind === 'blank-page' ||
-                  node.specialKind === 'cast-list' ||
-                  node.specialKind === 'glossary' ||
-                  node.specialKind === 'index';
 
                 const docData = docsMap[node.id] ?? {
                   id: node.id,
@@ -1151,469 +967,68 @@ export function WritePage() {
                   updatedAt: node.updatedAt,
                 };
 
-                if (isSpecialAutoCard && node.type === 'doc') {
-                  return (
-                    <div key={node.id}>
-                      <section
-                        ref={(el) => {
-                          sectionRefs.current[node.id] = el;
-                        }}
-                        className={`continuous-section special-zone-section ${isActive ? 'is-active' : 'is-inactive'}`}
-                        onClick={() => setActiveId(node.id)}
-                      >
-                        {node.specialKind === 'title-page' && (
-                          <TitlePageCard
-                            project={project}
-                            node={node}
-                            onRefresh={refreshAll}
-                            onChangePageStart={handleChangePageStart}
-                          />
-                        )}
-                        {node.specialKind === 'toc' && (
-                          <TocPreviewCard
-                            project={project}
-                            node={node}
-                            activeTemplate={activeTemplate}
-                            onChangePageStart={handleChangePageStart}
-                            onSelectTarget={(dId) => scrollToAndActivate(dId, true)}
-                          />
-                        )}
-                        {node.specialKind === 'blank-page' && (
-                          <BlankPageCard node={node} onChangePageStart={handleChangePageStart} />
-                        )}
-                        {(node.specialKind === 'cast-list' ||
-                          node.specialKind === 'glossary' ||
-                          node.specialKind === 'index') && (
-                          <AutoEntitySectionCard
-                            project={project}
-                            node={node}
-                            entities={entities}
-                            onChangePageStart={handleChangePageStart}
-                          />
-                        )}
-                      </section>
-                      {showDividerAfter && renderDivider(node.id)}
-                    </div>
-                  );
-                }
-
-                if (viewMode === 'print') {
-                  const sep =
-                    node.separatorBefore && node.separatorBefore !== 'auto'
-                      ? node.separatorBefore
-                      : activeTemplate?.chapters.continuationSeparator ?? 'none';
-
-                  if (node.type === 'folder') {
-                    return (
-                      <section
-                        key={node.id}
-                        ref={(el) => {
-                          sectionRefs.current[node.id] = el;
-                        }}
-                        className={`paperback-section paperback-folder role-${effectiveRole} ${isActive ? 'is-active' : ''}`}
-                        onClick={() => setActiveId(node.id)}
-                      >
-                        {!isContinuation && (
-                          <div className="paperback-chapter-header">
-                            {effectiveRole === 'chapter' && activeTemplate?.chapters.showNumbers !== false && (
-                              <div className="paperback-chapter-eyebrow">Chapter {thisChapterNumber}</div>
-                            )}
-                            {effectiveRole === 'part' && (
-                              <div className="paperback-chapter-eyebrow">Part</div>
-                            )}
-                            <input
-                              className={`paperback-heading-input role-${effectiveRole}`}
-                              value={currentTitle}
-                              onChange={(e) =>
-                                setTitleDrafts((prev) => ({ ...prev, [node.id]: e.target.value }))
-                              }
-                              onBlur={() => handleTitleBlur(node)}
-                            />
-                          </div>
-                        )}
-                      </section>
-                    );
-                  }
-
-                  return (
-                    <section
-                      key={node.id}
-                      ref={(el) => {
-                        sectionRefs.current[node.id] = el;
-                      }}
-                      className={`paperback-section role-${effectiveRole} ${isContinuation ? 'is-continuation' : ''} ${
-                        isActive ? 'is-active' : 'is-inactive'
-                      }`}
-                      onClick={() => {
-                        if (!isActive) {
-                          setAutoFocusEditor(true);
-                          setActiveId(node.id);
-                        }
-                      }}
-                    >
-                      {isContinuation && hadContentBefore && !node.pageBreakBefore && sep === 'blank-line' && (
-                        <div className="paperback-scene-gap" />
-                      )}
-                      {isContinuation && hadContentBefore && !node.pageBreakBefore && sep === 'ornament' && (
-                        <div className="paperback-scene-break">
-                          {activeTemplate?.chapters.continuationOrnament || '* * *'}
-                        </div>
-                      )}
-
-                      {!isContinuation ? (
-                        <div className="paperback-chapter-header">
-                          {effectiveRole === 'chapter' && activeTemplate?.chapters.showNumbers !== false && (
-                            <div className="paperback-chapter-eyebrow">Chapter {thisChapterNumber}</div>
-                          )}
-                          {effectiveRole === 'part' && (
-                            <div className="paperback-chapter-eyebrow">Part</div>
-                          )}
-                          <input
-                            className={`paperback-heading-input role-${effectiveRole}`}
-                            value={currentTitle}
-                            onChange={(e) =>
-                              setTitleDrafts((prev) => ({ ...prev, [node.id]: e.target.value }))
-                            }
-                            onBlur={() => handleTitleBlur(node)}
-                          />
-                        </div>
-                      ) : (
-                        <div className="paperback-hover-role" onClick={(e) => e.stopPropagation()}>
-                          <span>{currentTitle} (Part)</span>
-                          <select
-                            className="inline-role-select"
-                            value={node.compileRole ?? 'auto'}
-                            onChange={(e) => handleChangeRole(node, e.target.value as SectionRole)}
-                          >
-                            {ROLE_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-
-                      {isActive ? (
-                        <Editor
-                          key={`${node.id}-${docVersions[node.id] ?? 0}`}
-                          projectId={project.id}
-                          docId={node.id}
-                          initialContent={docData.doc}
-                          entities={entities}
-                          blocks={blocks}
-                          blockDisplayMode="seamless"
-                          onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
-                          blockUsage={blockUsage}
-                          entityUsage={entityUsage}
-                          orderedDocIds={orderedDocIds}
-                          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                          onBlockUpdated={async () => {
-                            await refreshAll();
-                            setPreviewNonce((n) => n + 1);
-                          }}
-                          onEntityUpdated={async () => {
-                            await refreshAll();
-                            setPreviewNonce((n) => n + 1);
-                          }}
-                          pendingInsertBlock={pendingInsertBlock}
-                          pendingInsertEntity={pendingInsertEntity}
-                          fontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
-                          autoFocus={autoFocusEditor}
-                          onChange={(json) => scheduleDocSave(node.id, json)}
-                        />
-                      ) : (
-                        <StaticDocView
-                          doc={docData.doc}
-                          entities={entityMap}
-                          blocks={new Map(blocks.map((b) => [b.id, b]))}
-                          blockDisplayMode="seamless"
-                          blockUsage={blockUsage}
-                          onOpenBlockWindow={(blkId) =>
-                            openDedicatedWindow(
-                              `/project/${project.id}/blocks?blockId=${encodeURIComponent(blkId)}`,
-                              `trithemius-blocks-${project.id}`,
-                              1040,
-                              740
-                            )
-                          }
-                          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                          fontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
-                        />
-                      )}
-                    </section>
-                  );
-                }
-
-                if (node.type === 'folder') {
-                  return (
-                    <div key={node.id}>
-                      <section
-                        ref={(el) => {
-                          sectionRefs.current[node.id] = el;
-                        }}
-                        className={`folder-divider ${viewMode === 'continuous' ? 'continuous-folder' : ''} depth-${Math.min(depth, 3)} ${isActive ? 'active' : ''}`}
-                        onClick={() => setActiveId(node.id)}
-                      >
-                        <div className="folder-divider-meta" onClick={(e) => e.stopPropagation()}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                            <span className="badge">{roleLabelText(effectiveRole)}</span>
-                            <select
-                              className="inline-role-select"
-                              aria-label={`Compile role for ${node.title}`}
-                              value={node.compileRole ?? 'auto'}
-                              onChange={(e) => handleChangeRole(node, e.target.value as SectionRole)}
-                            >
-                              {ROLE_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => handleInsertInside(node.id, 'doc')}
-                          >
-                            <Plus size={12} /> Add Section Inside
-                          </button>
-                        </div>
-                        <input
-                          className="folder-title-input"
-                          value={currentTitle}
-                          onChange={(e) =>
-                            setTitleDrafts((prev) => ({ ...prev, [node.id]: e.target.value }))
-                          }
-                          onBlur={() => handleTitleBlur(node)}
-                          placeholder="Folder title…"
-                        />
-                      </section>
-
-                      {showDividerAfter && renderDivider(node.id)}
-                    </div>
-                  );
-                }
-
                 return (
-                  <div key={node.id}>
-                    <section
-                      ref={(el) => {
-                        sectionRefs.current[node.id] = el;
-                      }}
-                      data-drop-doc-id={node.id}
-                      data-drop-doc-title={node.title}
-                      onDragOver={(e) => {
-                        if (!hasExternalFiles(e.dataTransfer) && !isBlockDrag(e.dataTransfer) && !isEntityDrag(e.dataTransfer)) {
-                          return;
-                        }
-                        e.preventDefault();
-                        e.stopPropagation();
-                        e.dataTransfer.dropEffect = 'copy';
-                        setCanvasDropDocId(node.id);
-                        setCanvasDropAfterId(null);
-                      }}
-                      onDragLeave={() => {
-                        if (canvasDropDocId === node.id) setCanvasDropDocId(null);
-                      }}
-                      onDrop={(e) => {
-                        if (e.defaultPrevented) {
-                          setCanvasDropDocId(null);
-                          return;
-                        }
-                        if (isEntityDrag(e.dataTransfer)) {
-                          const raw = e.dataTransfer.getData('application/x-trithemius-entity');
-                          if (!raw) return;
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setCanvasDropDocId(null);
-                          setCanvasDropAfterId(null);
-                          let entityId = raw;
-                          let variantId: string | undefined;
-                          try {
-                            const parsed = JSON.parse(raw) as { entityId?: string; variantId?: string };
-                            if (parsed.entityId) entityId = parsed.entityId;
-                            if (parsed.variantId) variantId = parsed.variantId;
-                          } catch {
-                            // ignore
-                          }
-                          void handleAppendEntityToDoc(node.id, entityId, variantId);
-                          return;
-                        }
-                        if (isBlockDrag(e.dataTransfer)) {
-                          const blkId = e.dataTransfer.getData('application/x-trithemius-block');
-                          if (!blkId) return;
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setCanvasDropDocId(null);
-                          setCanvasDropAfterId(null);
-                          void handleAppendBlockToDoc(node.id, blkId);
-                          return;
-                        }
-                        if (!hasExternalFiles(e.dataTransfer)) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setCanvasDropDocId(null);
-                        setCanvasDropAfterId(null);
-                        const files = Array.from(e.dataTransfer.files);
-                        if (files.length > 0) {
-                          setPendingDocDrop({ docId: node.id, docTitle: node.title, files });
-                        }
-                      }}
-                      className={`${viewMode === 'continuous' ? 'continuous-section' : 'writing-paper section-sheet'} ${isContinuation ? 'is-continuation' : ''} ${isActive ? 'is-active' : 'is-inactive'} ${canvasDropDocId === node.id ? 'is-doc-drop-target' : ''}`}
-                      onClick={() => {
-                        if (!isActive) {
-                          setAutoFocusEditor(true);
-                          setActiveId(node.id);
-                        }
-                      }}
-                    >
-                      {isContinuation && viewMode === 'continuous' ? (
-                        <div className="continuation-working-header" onClick={(e) => e.stopPropagation()}>
-                          <span className="continuation-tag" title="Text only: excluded as a heading during PDF & EPUB export">
-                            Part · No Heading
-                          </span>
-                          <input
-                            className="continuation-title-input"
-                            value={currentTitle}
-                            onChange={(e) =>
-                              setTitleDrafts((prev) => ({ ...prev, [node.id]: e.target.value }))
-                            }
-                            onBlur={() => handleTitleBlur(node)}
-                            placeholder="Working section note (hidden on export)…"
-                          />
-                          <div className="inline-role-controls">
-                            <select
-                              className="inline-role-select"
-                              aria-label={`Compile role for ${node.title}`}
-                              value={node.compileRole ?? 'auto'}
-                              onChange={(e) => handleChangeRole(node, e.target.value as SectionRole)}
-                            >
-                              {ROLE_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                            <label className="inline-pagebreak-toggle" title="Start this part on a fresh page in PDF/EPUB">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(node.pageBreakBefore)}
-                                onChange={(e) => handleTogglePageBreak(node, e.target.checked)}
-                              />
-                              Page break
-                            </label>
-                            <button
-                              type="button"
-                              className="inline-role-select"
-                              style={{ cursor: 'pointer' }}
-                              title="Move out of binder tree into Reusable Content Blocks and insert as a block link"
-                              onClick={() => handleConvertNodeToBlock(node)}
-                            >
-                              → Block
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="doc-role-bar" onClick={(e) => e.stopPropagation()}>
-                            {zone !== 'body' && kindMeta ? (
-                              <>
-                                <span className="badge badge-primary">{kindMeta.label}</span>
-                                {kindMeta.hint && (
-                                  <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{kindMeta.hint}</span>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <span className="badge">{roleLabelText(effectiveRole)}</span>
-                                <select
-                                  className="inline-role-select"
-                                  aria-label={`Compile role for ${node.title}`}
-                                  value={node.compileRole ?? 'auto'}
-                                  onChange={(e) => handleChangeRole(node, e.target.value as SectionRole)}
-                                >
-                                  {ROLE_OPTIONS.map((opt) => (
-                                    <option key={opt.value} value={opt.value}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </>
-                            )}
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                              <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{t('write.pageStart')}:</span>
-                              <PageStartPillSelect
-                                value={node.pageStart}
-                                pageBreakBefore={node.pageBreakBefore}
-                                titlePrefix={node.title}
-                                onChange={(ps) => handleChangePageStart(node, ps)}
-                              />
-                            </span>
-                          </div>
-                          <input
-                            className="doc-title-input"
-                            value={currentTitle}
-                            onChange={(e) =>
-                              setTitleDrafts((prev) => ({ ...prev, [node.id]: e.target.value }))
-                            }
-                            onBlur={() => handleTitleBlur(node)}
-                            placeholder="Section title…"
-                          />
-                        </>
-                      )}
-
-                      {isActive ? (
-                        <Editor
-                          key={`${node.id}-${docVersions[node.id] ?? 0}`}
-                          projectId={project.id}
-                          docId={node.id}
-                          initialContent={docData.doc}
-                          entities={entities}
-                          blocks={blocks}
-                          blockDisplayMode={blockDisplayMode}
-                          onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
-                          blockUsage={blockUsage}
-                          entityUsage={entityUsage}
-                          orderedDocIds={orderedDocIds}
-                          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                          onBlockUpdated={async () => {
-                            await refreshAll();
-                            setPreviewNonce((n) => n + 1);
-                          }}
-                          onEntityUpdated={async () => {
-                            await refreshAll();
-                            setPreviewNonce((n) => n + 1);
-                          }}
-                          pendingInsertBlock={pendingInsertBlock}
-                          pendingInsertEntity={pendingInsertEntity}
-                          fontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
-                          autoFocus={autoFocusEditor}
-                          onChange={(json) => scheduleDocSave(node.id, json)}
-                        />
-                      ) : (
-                        <StaticDocView
-                          doc={docData.doc}
-                          entities={entityMap}
-                          blocks={new Map(blocks.map((b) => [b.id, b]))}
-                          blockDisplayMode={blockDisplayMode}
-                          blockUsage={blockUsage}
-                          onOpenBlockWindow={(blkId) =>
-                            openDedicatedWindow(
-                              `/project/${project.id}/blocks?blockId=${encodeURIComponent(blkId)}`,
-                              `trithemius-blocks-${project.id}`,
-                              1040,
-                              740
-                            )
-                          }
-                          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                          fontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
-                        />
-                      )}
-                    </section>
-
-                    {showDividerAfter && renderDivider(node.id)}
-                  </div>
+                  <WriteSectionItem
+                    key={node.id}
+                    project={project}
+                    node={node}
+                    zone={zone}
+                    depth={depth}
+                    viewMode={viewMode}
+                    isActive={isActive}
+                    currentTitle={currentTitle}
+                    showDividerAfter={showDividerAfter}
+                    effectiveRole={effectiveRole}
+                    isContinuation={isContinuation}
+                    chapterNumber={thisChapterNumber}
+                    hadContentBefore={hadContentBefore}
+                    activeTemplate={activeTemplate}
+                    docData={docData}
+                    docVersion={docVersions[node.id] ?? 0}
+                    entities={entities}
+                    entityMap={entityMap}
+                    blocks={blocks}
+                    blockMap={blockMap}
+                    blockDisplayMode={blockDisplayMode}
+                    blockUsage={blockUsage}
+                    entityUsage={entityUsage}
+                    orderedDocIds={orderedDocIds}
+                    pendingInsertBlock={pendingInsertBlock}
+                    pendingInsertEntity={pendingInsertEntity}
+                    editorFontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
+                    autoFocusEditor={autoFocusEditor}
+                    canvasDropAfterId={canvasDropAfterId}
+                    canvasDropDocId={canvasDropDocId}
+                    setSectionRef={(nId, el) => {
+                      sectionRefs.current[nId] = el;
+                    }}
+                    setActiveId={setActiveId}
+                    setAutoFocusEditor={setAutoFocusEditor}
+                    setTitleDraft={(nId, title) =>
+                      setTitleDrafts((prev) => ({ ...prev, [nId]: title }))
+                    }
+                    onTitleBlur={handleTitleBlur}
+                    onInsertAfter={handleInsertAfter}
+                    onInsertInside={handleInsertInside}
+                    onChangeRole={handleChangeRole}
+                    onChangePageStart={handleChangePageStart}
+                    onTogglePageBreak={handleTogglePageBreak}
+                    onConvertNodeToBlock={handleConvertNodeToBlock}
+                    onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
+                    onScrollToAndActivate={scrollToAndActivate}
+                    onScheduleDocSave={scheduleDocSave}
+                    onRefreshAll={refreshAll}
+                    onBumpPreviewNonce={() => setPreviewNonce((n) => n + 1)}
+                    setCanvasDropAfterId={setCanvasDropAfterId}
+                    setCanvasDropDocId={setCanvasDropDocId}
+                    onDropImportAfter={(files, afterNodeId) => handleDropImport({ files, afterNodeId })}
+                    onAppendEntityToDoc={handleAppendEntityToDoc}
+                    onAppendBlockToDoc={handleAppendBlockToDoc}
+                    onRemoveBlockRefFromDoc={handleRemoveBlockRefFromDoc}
+                    onPendingDocDrop={(dId, dTitle, files) =>
+                      setPendingDocDrop({ docId: dId, docTitle: dTitle, files })
+                    }
+                  />
                 );
               });
 
@@ -1666,144 +1081,41 @@ export function WritePage() {
           )}
         </main>
 
-        {(() => {
-          const panelTitle = (p: PanelKey) =>
-            p === 'structure'
-              ? 'Structure'
-              : p === 'blocks'
-              ? `Blocks (${blocks.length})`
-              : `Entities (${entities.length})`;
-          const visiblePanels: PanelKey[] = (['structure', 'blocks', 'entities'] as PanelKey[]).filter(
-            (p) => dockState[p] === 'right'
-          );
-          if (visiblePanels.length === 0) return null;
-          const shownPanel: PanelKey = visiblePanels.includes(rightTab) ? rightTab : visiblePanels[0];
-          return (
-            <aside className="structure-sidebar is-right-dock">
-              <div className="dock-header-bar">
-                {visiblePanels.length > 1 ? (
-                  <div
-                    className="sidebar-tabs"
-                    style={{
-                      flex: 1,
-                      borderBottom: 'none',
-                      gridTemplateColumns: `repeat(${visiblePanels.length}, 1fr)`,
-                    }}
-                  >
-                    {visiblePanels.map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData('application/x-trithemius-panel', p);
-                          e.dataTransfer.effectAllowed = 'move';
-                          setDraggingPanel(p);
-                        }}
-                        onDragEnd={() => {
-                          setDraggingPanel(null);
-                          setHoverSnapSide(null);
-                        }}
-                        className={`sidebar-tab-btn ${shownPanel === p ? 'active' : ''}`}
-                        onClick={() => setRightTab(p)}
-                      >
-                        <GripVertical size={11} style={{ opacity: 0.5 }} /> {panelTitle(p)}
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div
-                    className="dock-single-title"
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('application/x-trithemius-panel', shownPanel);
-                      e.dataTransfer.effectAllowed = 'move';
-                      setDraggingPanel(shownPanel);
-                    }}
-                    onDragEnd={() => {
-                      setDraggingPanel(null);
-                      setHoverSnapSide(null);
-                    }}
-                    title="Drag to snap this panel to left or right"
-                  >
-                    <GripVertical size={13} style={{ opacity: 0.55 }} />
-                    {panelTitle(shownPanel)}
-                  </div>
-                )}
-
-                <div className="dock-controls">
-                  <button
-                    type="button"
-                    className="sidebar-action-btn"
-                    title={`Snap ${panelTitle(shownPanel)} to left side`}
-                    onClick={() => movePanel(shownPanel, 'left')}
-                  >
-                    <PanelLeft size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="sidebar-action-btn"
-                    title={`Hide ${panelTitle(shownPanel)} panel`}
-                    onClick={() => movePanel(shownPanel, 'hidden')}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              </div>
-
-              {shownPanel === 'structure' ? (
-                <StructureSidebar
-                  embedded
-                  projectId={project.id}
-                  project={project}
-                  frontMatter={project.frontMatter}
-                  binder={project.binder}
-                  backMatter={project.backMatter}
-                  activeNodeId={effectiveActiveId}
-                  totalWords={totalWords}
-                  activeTemplate={activeTemplate}
-                  onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
-                  onInsertAfter={handleInsertAfter}
-                  onInsertInside={handleInsertInside}
-                  onCreateZoneNode={handleCreateZoneNode}
-                  onInsertItem={handleInsertItem}
-                  onTrashNode={handleTrashNode}
-                  onApplyFrontPreset={handleApplyFrontPreset}
-                  onChangeRole={handleChangeRole}
-                  onChangePageStart={handleChangePageStart}
-                  onReorderBinder={handleReorderBinder}
-                  onReorderZones={handleReorderZones}
-                  onDropFiles={handleDropImport}
-                />
-              ) : shownPanel === 'blocks' ? (
-                <BlocksSidebarPanel
-                  projectId={project.id}
-                  blocks={blocks}
-                  entities={entities}
-                  blockUsage={blockUsage}
-                  activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
-                  dockSide="right"
-                  onInsertBlock={handleInsertBlockIntoActive}
-                  onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                  onRefresh={refreshAll}
-                />
-              ) : (
-                <EntitiesSidebarPanel
-                  projectId={project.id}
-                  entities={entities}
-                  blocks={blocks}
-                  entityUsage={entityUsage}
-                  activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
-                  orderedDocIds={orderedDocIds}
-                  dockSide="right"
-                  onInsertEntity={handleInsertEntityIntoActive}
-                  onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                  onRefresh={refreshAll}
-                />
-              )}
-            </aside>
-          );
-        })()}
+        <DockSidebarRail
+          side="right"
+          dockState={dockState}
+          activeTab={rightTab}
+          setActiveTab={setRightTab}
+          setDraggingPanel={setDraggingPanel}
+          setHoverSnapSide={setHoverSnapSide}
+          movePanel={movePanel}
+          project={project}
+          entities={entities}
+          blocks={blocks}
+          entityUsage={entityUsage}
+          blockUsage={blockUsage}
+          effectiveActiveId={effectiveActiveId}
+          activeEditableDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
+          orderedDocIds={orderedDocIds}
+          totalWords={totalWords}
+          activeTemplate={activeTemplate}
+          onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
+          onInsertAfter={handleInsertAfter}
+          onInsertInside={handleInsertInside}
+          onCreateZoneNode={handleCreateZoneNode}
+          onInsertItem={handleInsertItem}
+          onTrashNode={handleTrashNode}
+          onApplyFrontPreset={handleApplyFrontPreset}
+          onChangeRole={handleChangeRole}
+          onChangePageStart={handleChangePageStart}
+          onReorderBinder={handleReorderBinder}
+          onReorderZones={handleReorderZones}
+          onDropFiles={handleDropImport}
+          onInsertBlock={handleInsertBlockIntoActive}
+          onInsertEntity={handleInsertEntityIntoActive}
+          onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+          onRefresh={refreshAll}
+        />
 
         {previewOpen && (
           <PrintPreviewPane
@@ -1822,43 +1134,13 @@ export function WritePage() {
           />
         )}
 
-        {draggingPanel && (
-          <>
-            {(['left', 'right'] as const).map((edge) => (
-              <div
-                key={edge}
-                className={`dock-snap-zone is-${edge} ${hoverSnapSide === edge ? 'is-over' : ''}`}
-                onDragOver={(e) => {
-                  if (!isPanelDrag(e.dataTransfer)) return;
-                  e.preventDefault();
-                  setHoverSnapSide(edge);
-                }}
-                onDragLeave={() => {
-                  if (hoverSnapSide === edge) setHoverSnapSide(null);
-                }}
-                onDrop={(e) => {
-                  const panelKey = (e.dataTransfer.getData('application/x-trithemius-panel') || draggingPanel) as PanelKey | null;
-                  setDraggingPanel(null);
-                  setHoverSnapSide(null);
-                  if (panelKey === 'structure' || panelKey === 'blocks' || panelKey === 'entities') {
-                    e.preventDefault();
-                    movePanel(panelKey, edge);
-                  }
-                }}
-              >
-                <span>
-                  Snap{' '}
-                  {draggingPanel === 'structure'
-                    ? 'Structure'
-                    : draggingPanel === 'blocks'
-                    ? 'Blocks'
-                    : 'Entities'}{' '}
-                  {edge}
-                </span>
-              </div>
-            ))}
-          </>
-        )}
+        <DockSnapOverlay
+          draggingPanel={draggingPanel}
+          hoverSnapSide={hoverSnapSide}
+          setDraggingPanel={setDraggingPanel}
+          setHoverSnapSide={setHoverSnapSide}
+          movePanel={movePanel}
+        />
       </div>
 
       <QuickJumpModal
@@ -1885,75 +1167,16 @@ export function WritePage() {
         }}
       />
 
-      {pendingDocDrop && (
-        <div className="drop-choice-bar">
-          <div>
-            <strong>
-              Drop into “{pendingDocDrop.docTitle}”
-            </strong>
-            <span style={{ fontSize: 12, color: 'var(--ink-muted)', marginLeft: 8 }}>
-              {(pendingDocDrop.paths?.length ?? pendingDocDrop.files?.length ?? 0)} item(s)
-            </span>
-          </div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
-            <input
-              type="checkbox"
-              checked={splitOnDrop}
-              onChange={(e) => setSplitOnDrop(e.target.checked)}
-            />
-            Split large docs on headings
-          </label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={importingDrop}
-              onClick={() => {
-                const p = pendingDocDrop;
-                setPendingDocDrop(null);
-                handleDropImport({
-                  files: p.files,
-                  paths: p.paths,
-                  afterNodeId: p.docId,
-                  splitByHeading: splitOnDrop,
-                });
-              }}
-            >
-              Insert as new section(s) below
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={importingDrop}
-              onClick={() => {
-                const p = pendingDocDrop;
-                setPendingDocDrop(null);
-                handleDropImport({
-                  files: p.files,
-                  paths: p.paths,
-                  appendToDocId: p.docId,
-                });
-              }}
-            >
-              Append text into “{pendingDocDrop.docTitle}”
-            </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPendingDocDrop(null)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      {dropError && (
-        <div className="import-toast" style={{ borderColor: '#ebc9c9', background: 'var(--danger-soft)', color: 'var(--danger)' }}>
-          <div className="import-toast-header">
-            <span>Drop import failed: {dropError}</span>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDropError(null)}>
-              ×
-            </button>
-          </div>
-        </div>
-      )}
+      <DropImportOverlay
+        pendingDocDrop={pendingDocDrop}
+        splitOnDrop={splitOnDrop}
+        setSplitOnDrop={setSplitOnDrop}
+        importingDrop={importingDrop}
+        dropError={dropError}
+        onClearPendingDrop={() => setPendingDocDrop(null)}
+        onClearDropError={() => setDropError(null)}
+        onDropImport={handleDropImport}
+      />
 
       {importReport && (
         <ImportToast

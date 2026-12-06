@@ -9,6 +9,7 @@ import {
   GripVertical,
   Plus,
   Search,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { api, openDedicatedWindow, triggerBlobDownload } from '../api';
@@ -437,6 +438,31 @@ export function BlocksSidebarPanel({
                             title="Edit source block"
                           >
                             <ExternalLink size={11} /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm block-ref-remove-btn"
+                            style={{ padding: '2px 6px', fontSize: 11 }}
+                            onClick={async () => {
+                              const note =
+                                count > 0
+                                  ? ` This will permanently delete the block and remove all ${count} instance(s) from the manuscript.`
+                                  : '';
+                              if (!confirm(`Delete block "${blk.title}"?${note}`)) {
+                                return;
+                              }
+                              const res = await api.deleteBlock(projectId, blk.id);
+                              broadcastLocalSync(projectId, 'blocks');
+                              if ((res.updatedDocIds?.length ?? 0) > 0) {
+                                broadcastLocalSync(projectId, 'doc');
+                                broadcastLocalSync(projectId, 'project');
+                              }
+                              await onRefresh();
+                            }}
+                            title="Delete block permanently from library and manuscript"
+                            aria-label={`Delete block ${blk.title}`}
+                          >
+                            <Trash2 size={11} />
                           </button>
                         </div>
 

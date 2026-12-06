@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, NodeViewProps } from '@tiptap/react';
-import { Blocks, ChevronDown, ChevronRight, ExternalLink, Link2 } from 'lucide-react';
+import { Blocks, ChevronDown, ChevronRight, ExternalLink, Link2, X } from 'lucide-react';
 import { EditorRegistryContext } from './EntityRefExtension';
 import { RichDocBody } from './RichBlockContent';
 import { InlineBlockEditor } from './InlineBlockEditor';
@@ -45,6 +45,13 @@ function BlockRefView(props: NodeViewProps) {
     setHoverPreview(false);
     setUsageOpen(false);
     setEditTarget(target);
+  };
+
+  const handleRemoveFromDoc = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setHoverPreview(false);
+    setUsageOpen(false);
+    props.deleteNode();
   };
 
   useEffect(() => {
@@ -163,6 +170,15 @@ function BlockRefView(props: NodeViewProps) {
           >
             <ExternalLink size={12} />
           </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm block-ref-remove-btn"
+            onClick={handleRemoveFromDoc}
+            title="Remove block from this section (keeps block in library)"
+            aria-label="Remove block from section"
+          >
+            <X size={12} />
+          </button>
         </div>
 
         {hoverPreview && !usageOpen && block && (
@@ -218,6 +234,15 @@ function BlockRefView(props: NodeViewProps) {
             title="Open source block window"
           >
             <ExternalLink size={11} />
+          </button>
+          <button
+            type="button"
+            className="sidebar-action-btn block-ref-remove-btn"
+            onClick={handleRemoveFromDoc}
+            title="Remove block from this section (keeps block in library)"
+            aria-label="Remove block from section"
+          >
+            <X size={11} />
           </button>
         </div>
         <div
@@ -280,6 +305,15 @@ function BlockRefView(props: NodeViewProps) {
             title="Open dedicated Blocks window"
           >
             <ExternalLink size={12} />
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm block-ref-remove-btn"
+            onClick={handleRemoveFromDoc}
+            title="Remove block from this section (keeps block in library)"
+            aria-label="Remove block from section"
+          >
+            <X size={12} />
           </button>
         </span>
       </div>

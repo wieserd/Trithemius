@@ -16,7 +16,12 @@ export const blocksApi = {
       body: JSON.stringify(body),
     }),
   deleteBlock: (id: string, blockId: string) =>
-    apiJson<{ ok: boolean }>(`/api/projects/${id}/blocks/${blockId}`, { method: 'DELETE' }),
+    apiJson<{
+      ok: boolean;
+      removedInstances?: number;
+      updatedDocIds?: string[];
+      updatedBlockIds?: string[];
+    }>(`/api/projects/${id}/blocks/${blockId}`, { method: 'DELETE' }),
   exportBlocksJsonBlob: async (
     id: string,
     opts?: { blockId?: string; folder?: string }

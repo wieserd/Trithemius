@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { BinderNode, ContentBlock, ProjectMeta, TipTapNode } from '../types.js';
 import { emptyDoc } from '../convert/tiptapHtml.js';
 import { allZoneTrees, walkBinder } from './binderHelpers.js';
-import { loadDoc, saveDoc } from './docStore.js';
+import { loadAllDocs, loadDoc, saveDoc } from './docStore.js';
 import { atomicWriteJson, getProjectDir, readJsonSafe } from './fsUtils.js';
 import { loadProject, saveProject } from './projectMetaStore.js';
 
@@ -48,9 +48,93 @@ export async function saveBlock(
   return block;
 }
 
-export async function deleteBlock(projectId: string, blockId: string): Promise<void> {
-  if (!/^[a-zA-Z0-9_-]+$/.test(blockId)) return;
+function stripBlockRefsFromTipTap(
+  node: TipTapNode,
+  targetIds: Set<string>
+): { doc: TipTapNode; removedCount: number } {
+  const cloned: TipTapNode = { ...node };
+  let removedCount = 0;
+
+  if (Array.isArray(cloned.content)) {
+    const nextContent: TipTapNode[] = [];
+    for (const child of cloned.content) {
+      if (
+        child.type === 'blockRef' &&
+        typeof child.attrs?.blockId === 'string' &&
+        targetIds.has(child.attrs.blockId)
+      ) {
+        removedCount++;
+        continue;
+      }
+      const cleaned = stripBlockRefsFromTipTap(child, targetIds);
+      removedCount += cleaned.removedCount;
+      nextContent.push(cleaned.doc);
+    }
+    if (
+      nextContent.length === 0 &&
+      (cloned.type === 'doc' || cloned.type === 'blockquote' || cloned.type === 'listItem')
+    ) {
+      nextContent.push({ type: 'paragraph' });
+    }
+    cloned.content = nextContent;
+  }
+
+  return { doc: cloned, removedCount };
+}
+
+export interface DeleteBlockResult {
+  removedInstances: number;
+  updatedDocIds: string[];
+  updatedBlockIds: string[];
+}
+
+export async function deleteBlock(projectId: string, blockId: string): Promise<DeleteBlockResult> {
+  if (!/^[a-zA-Z0-9_-]+$/.test(blockId)) {
+    return { removedInstances: 0, updatedDocIds: [], updatedBlockIds: [] };
+  }
   await fs.rm(path.join(getProjectDir(projectId), 'blocks', `${blockId}.json`), { force: true });
+
+  const targetIds = new Set<string>([blockId]);
+  let removedInstances = 0;
+  const updatedDocIds: string[] = [];
+  const updatedBlockIds: string[] = [];
+
+  const allDocs = await loadAllDocs(projectId);
+  for (const docData of allDocs.values()) {
+    const { doc: cleanedDoc, removedCount } = stripBlockRefsFromTipTap(docData.doc, targetIds);
+    if (removedCount > 0) {
+      await saveDoc(projectId, { ...docData, doc: cleanedDoc });
+      updatedDocIds.push(docData.id);
+      removedInstances += removedCount;
+    }
+  }
+
+  const remainingBlocks = await loadBlocks(projectId);
+  const blocksDir = path.join(getProjectDir(projectId), 'blocks');
+  for (const blk of remainingBlocks) {
+    const { doc: cleanedDoc, removedCount } = stripBlockRefsFromTipTap(blk.doc, targetIds);
+    if (removedCount > 0) {
+      const updatedBlock: ContentBlock = {
+        ...blk,
+        doc: cleanedDoc,
+        updatedAt: new Date().toISOString(),
+      };
+      await atomicWriteJson(path.join(blocksDir, `${blk.id}.json`), updatedBlock);
+      updatedBlockIds.push(blk.id);
+      removedInstances += removedCount;
+    }
+  }
+
+  if (updatedDocIds.length > 0) {
+    try {
+      const project = await loadProject(projectId);
+      await saveProject(project);
+    } catch {
+      // Ignore if synthetic directory lacks project.json
+    }
+  }
+
+  return { removedInstances, updatedDocIds, updatedBlockIds };
 }
 
 export interface BlocksExportBundle {

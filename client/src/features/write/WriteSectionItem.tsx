@@ -1,0 +1,626 @@
+import { Plus } from 'lucide-react';
+import { openDedicatedWindow } from '../../api';
+import {
+  BinderNode,
+  BlockDisplayMode,
+  BookZone,
+  ContentBlock,
+  DocumentData,
+  Entity,
+  PageStartRule,
+  ProjectMeta,
+  ResolvedSectionRole,
+  SectionRole,
+  TemplateDetail,
+  TipTapNode,
+  UsageStat,
+} from '../../types';
+import { useI18n } from '../../i18n';
+import { Editor } from '../../components/Editor';
+import { StaticDocView } from '../../components/StaticDocView';
+import {
+  AutoEntitySectionCard,
+  BlankPageCard,
+  PageStartPillSelect,
+  TitlePageCard,
+  TocPreviewCard,
+} from '../../components/SpecialPageCards';
+import { ROLE_OPTIONS, roleLabelText } from '../../utils/sectionRoles';
+import { getSpecialKindMeta } from '../../utils/bookStructure';
+import { hasExternalFiles, isBlockDrag, isEntityDrag } from '../../utils/binderTree';
+
+interface WriteSectionItemProps {
+  project: ProjectMeta;
+  node: BinderNode;
+  zone: BookZone;
+  depth: number;
+  viewMode: 'continuous' | 'single' | 'print';
+  isActive: boolean;
+  currentTitle: string;
+  showDividerAfter: boolean;
+  effectiveRole: ResolvedSectionRole;
+  isContinuation: boolean;
+  chapterNumber: number;
+  hadContentBefore: boolean;
+  activeTemplate: TemplateDetail | null;
+  docData: DocumentData;
+  docVersion: number;
+  entities: Entity[];
+  entityMap: Map<string, Entity>;
+  blocks: ContentBlock[];
+  blockMap: Map<string, ContentBlock>;
+  blockDisplayMode: BlockDisplayMode;
+  blockUsage: Record<string, UsageStat>;
+  entityUsage: Record<string, UsageStat>;
+  orderedDocIds: string[];
+  pendingInsertBlock: { id: string; nonce: number } | null;
+  pendingInsertEntity: { entityId: string; variantId?: string; nonce: number } | null;
+  editorFontFamily?: 'serif' | 'sans' | 'mono';
+  autoFocusEditor: boolean;
+  canvasDropAfterId: string | null;
+  canvasDropDocId: string | null;
+  setSectionRef: (nodeId: string, el: HTMLElement | null) => void;
+  setActiveId: (id: string) => void;
+  setAutoFocusEditor: (val: boolean) => void;
+  setTitleDraft: (nodeId: string, title: string) => void;
+  onTitleBlur: (node: BinderNode) => void;
+  onInsertAfter: (afterNodeId: string) => void;
+  onInsertInside: (parentId: string | null, type: 'folder' | 'doc') => void;
+  onChangeRole: (node: BinderNode, role: SectionRole) => Promise<void>;
+  onChangePageStart: (node: BinderNode, pageStart: PageStartRule) => Promise<void>;
+  onTogglePageBreak: (node: BinderNode, pageBreakBefore: boolean) => Promise<void>;
+  onConvertNodeToBlock: (node: BinderNode) => Promise<void>;
+  onChangeBlockDisplayMode: (mode: BlockDisplayMode) => void;
+  onScrollToAndActivate: (docId: string, focus?: boolean) => void;
+  onScheduleDocSave: (docId: string, json: TipTapNode) => void;
+  onRefreshAll: () => Promise<void>;
+  onBumpPreviewNonce: () => void;
+  setCanvasDropAfterId: (id: string | null) => void;
+  setCanvasDropDocId: (id: string | null) => void;
+  onDropImportAfter: (files: File[], afterNodeId: string) => void;
+  onAppendEntityToDoc: (docId: string, entityId: string, variantId?: string) => Promise<void>;
+  onAppendBlockToDoc: (docId: string, blockId: string) => Promise<void>;
+  onRemoveBlockRefFromDoc: (docId: string, blockId: string, occurrenceIndex: number) => Promise<void>;
+  onPendingDocDrop: (docId: string, docTitle: string, files: File[]) => void;
+}
+
+export function WriteSectionItem({
+  project,
+  node,
+  zone,
+  depth,
+  viewMode,
+  isActive,
+  currentTitle,
+  showDividerAfter,
+  effectiveRole,
+  isContinuation,
+  chapterNumber,
+  hadContentBefore,
+  activeTemplate,
+  docData,
+  docVersion,
+  entities,
+  entityMap,
+  blocks,
+  blockMap,
+  blockDisplayMode,
+  blockUsage,
+  entityUsage,
+  orderedDocIds,
+  pendingInsertBlock,
+  pendingInsertEntity,
+  editorFontFamily,
+  autoFocusEditor,
+  canvasDropAfterId,
+  canvasDropDocId,
+  setSectionRef,
+  setActiveId,
+  setAutoFocusEditor,
+  setTitleDraft,
+  onTitleBlur,
+  onInsertAfter,
+  onInsertInside,
+  onChangeRole,
+  onChangePageStart,
+  onTogglePageBreak,
+  onConvertNodeToBlock,
+  onChangeBlockDisplayMode,
+  onScrollToAndActivate,
+  onScheduleDocSave,
+  onRefreshAll,
+  onBumpPreviewNonce,
+  setCanvasDropAfterId,
+  setCanvasDropDocId,
+  onDropImportAfter,
+  onAppendEntityToDoc,
+  onAppendBlockToDoc,
+  onRemoveBlockRefFromDoc,
+  onPendingDocDrop,
+}: WriteSectionItemProps) {
+  const { t } = useI18n();
+  const kindMeta = zone !== 'body' ? getSpecialKindMeta(node.specialKind) : undefined;
+  const isSpecialAutoCard =
+    node.specialKind === 'title-page' ||
+    node.specialKind === 'toc' ||
+    node.specialKind === 'blank-page' ||
+    node.specialKind === 'cast-list' ||
+    node.specialKind === 'glossary' ||
+    node.specialKind === 'index';
+
+  const renderDivider = (afterId: string) => (
+    <div
+      data-drop-after-id={afterId}
+      className={`insert-between ${canvasDropAfterId === afterId ? 'is-drop-target' : ''}`}
+      onDragOver={(e) => {
+        if (!hasExternalFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'copy';
+        setCanvasDropAfterId(afterId);
+        setCanvasDropDocId(null);
+      }}
+      onDragLeave={() => {
+        if (canvasDropAfterId === afterId) setCanvasDropAfterId(null);
+      }}
+      onDrop={(e) => {
+        if (!hasExternalFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setCanvasDropAfterId(null);
+        setCanvasDropDocId(null);
+        const files = Array.from(e.dataTransfer.files);
+        if (files.length > 0) onDropImportAfter(files, afterId);
+      }}
+    >
+      <button
+        type="button"
+        className="insert-between-btn"
+        onClick={() => onInsertAfter(afterId)}
+      >
+        <Plus size={12} /> Insert section here
+      </button>
+    </div>
+  );
+
+  if (isSpecialAutoCard && node.type === 'doc') {
+    return (
+      <div>
+        <section
+          ref={(el) => setSectionRef(node.id, el)}
+          className={`continuous-section special-zone-section ${isActive ? 'is-active' : 'is-inactive'}`}
+          onClick={() => setActiveId(node.id)}
+        >
+          {node.specialKind === 'title-page' && (
+            <TitlePageCard
+              project={project}
+              node={node}
+              onRefresh={onRefreshAll}
+              onChangePageStart={onChangePageStart}
+            />
+          )}
+          {node.specialKind === 'toc' && (
+            <TocPreviewCard
+              project={project}
+              node={node}
+              activeTemplate={activeTemplate}
+              onChangePageStart={onChangePageStart}
+              onSelectTarget={(dId) => onScrollToAndActivate(dId, true)}
+            />
+          )}
+          {node.specialKind === 'blank-page' && (
+            <BlankPageCard node={node} onChangePageStart={onChangePageStart} />
+          )}
+          {(node.specialKind === 'cast-list' ||
+            node.specialKind === 'glossary' ||
+            node.specialKind === 'index') && (
+            <AutoEntitySectionCard
+              project={project}
+              node={node}
+              entities={entities}
+              onChangePageStart={onChangePageStart}
+            />
+          )}
+        </section>
+        {showDividerAfter && renderDivider(node.id)}
+      </div>
+    );
+  }
+
+  if (viewMode === 'print') {
+    const sep =
+      node.separatorBefore && node.separatorBefore !== 'auto'
+        ? node.separatorBefore
+        : activeTemplate?.chapters.continuationSeparator ?? 'none';
+
+    if (node.type === 'folder') {
+      return (
+        <section
+          ref={(el) => setSectionRef(node.id, el)}
+          className={`paperback-section paperback-folder role-${effectiveRole} ${isActive ? 'is-active' : ''}`}
+          onClick={() => setActiveId(node.id)}
+        >
+          {!isContinuation && (
+            <div className="paperback-chapter-header">
+              {effectiveRole === 'chapter' && activeTemplate?.chapters.showNumbers !== false && (
+                <div className="paperback-chapter-eyebrow">Chapter {chapterNumber}</div>
+              )}
+              {effectiveRole === 'part' && <div className="paperback-chapter-eyebrow">Part</div>}
+              <input
+                className={`paperback-heading-input role-${effectiveRole}`}
+                value={currentTitle}
+                onChange={(e) => setTitleDraft(node.id, e.target.value)}
+                onBlur={() => onTitleBlur(node)}
+              />
+            </div>
+          )}
+        </section>
+      );
+    }
+
+    return (
+      <section
+        ref={(el) => setSectionRef(node.id, el)}
+        className={`paperback-section role-${effectiveRole} ${isContinuation ? 'is-continuation' : ''} ${
+          isActive ? 'is-active' : 'is-inactive'
+        }`}
+        onClick={() => {
+          if (!isActive) {
+            setAutoFocusEditor(true);
+            setActiveId(node.id);
+          }
+        }}
+      >
+        {isContinuation && hadContentBefore && !node.pageBreakBefore && sep === 'blank-line' && (
+          <div className="paperback-scene-gap" />
+        )}
+        {isContinuation && hadContentBefore && !node.pageBreakBefore && sep === 'ornament' && (
+          <div className="paperback-scene-break">
+            {activeTemplate?.chapters.continuationOrnament || '* * *'}
+          </div>
+        )}
+
+        {!isContinuation ? (
+          <div className="paperback-chapter-header">
+            {effectiveRole === 'chapter' && activeTemplate?.chapters.showNumbers !== false && (
+              <div className="paperback-chapter-eyebrow">Chapter {chapterNumber}</div>
+            )}
+            {effectiveRole === 'part' && <div className="paperback-chapter-eyebrow">Part</div>}
+            <input
+              className={`paperback-heading-input role-${effectiveRole}`}
+              value={currentTitle}
+              onChange={(e) => setTitleDraft(node.id, e.target.value)}
+              onBlur={() => onTitleBlur(node)}
+            />
+          </div>
+        ) : (
+          <div className="paperback-hover-role" onClick={(e) => e.stopPropagation()}>
+            <span>{currentTitle} (Part)</span>
+            <select
+              className="inline-role-select"
+              value={node.compileRole ?? 'auto'}
+              onChange={(e) => onChangeRole(node, e.target.value as SectionRole)}
+            >
+              {ROLE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {isActive ? (
+          <Editor
+            key={`${node.id}-${docVersion}`}
+            projectId={project.id}
+            docId={node.id}
+            initialContent={docData.doc}
+            entities={entities}
+            blocks={blocks}
+            blockDisplayMode="seamless"
+            onChangeBlockDisplayMode={onChangeBlockDisplayMode}
+            blockUsage={blockUsage}
+            entityUsage={entityUsage}
+            orderedDocIds={orderedDocIds}
+            onNavigateToDoc={(dId) => onScrollToAndActivate(dId, true)}
+            onBlockUpdated={async () => {
+              await onRefreshAll();
+              onBumpPreviewNonce();
+            }}
+            onEntityUpdated={async () => {
+              await onRefreshAll();
+              onBumpPreviewNonce();
+            }}
+            pendingInsertBlock={pendingInsertBlock}
+            pendingInsertEntity={pendingInsertEntity}
+            fontFamily={editorFontFamily}
+            autoFocus={autoFocusEditor}
+            onChange={(json) => onScheduleDocSave(node.id, json)}
+          />
+        ) : (
+          <StaticDocView
+            doc={docData.doc}
+            entities={entityMap}
+            blocks={blockMap}
+            blockDisplayMode="seamless"
+            blockUsage={blockUsage}
+            onOpenBlockWindow={(blkId) =>
+              openDedicatedWindow(
+                `/project/${project.id}/blocks?blockId=${encodeURIComponent(blkId)}`,
+                `trithemius-blocks-${project.id}`,
+                1040,
+                740
+              )
+            }
+            onNavigateToDoc={(dId) => onScrollToAndActivate(dId, true)}
+            onRemoveBlockRef={(blkId, occIdx) => void onRemoveBlockRefFromDoc(node.id, blkId, occIdx)}
+            fontFamily={editorFontFamily}
+          />
+        )}
+      </section>
+    );
+  }
+
+  if (node.type === 'folder') {
+    return (
+      <div>
+        <section
+          ref={(el) => setSectionRef(node.id, el)}
+          className={`folder-divider ${viewMode === 'continuous' ? 'continuous-folder' : ''} depth-${Math.min(depth, 3)} ${isActive ? 'active' : ''}`}
+          onClick={() => setActiveId(node.id)}
+        >
+          <div className="folder-divider-meta" onClick={(e) => e.stopPropagation()}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span className="badge">{roleLabelText(effectiveRole)}</span>
+              <select
+                className="inline-role-select"
+                aria-label={`Compile role for ${node.title}`}
+                value={node.compileRole ?? 'auto'}
+                onChange={(e) => onChangeRole(node, e.target.value as SectionRole)}
+              >
+                {ROLE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => onInsertInside(node.id, 'doc')}
+            >
+              <Plus size={12} /> Add Section Inside
+            </button>
+          </div>
+          <input
+            className="folder-title-input"
+            value={currentTitle}
+            onChange={(e) => setTitleDraft(node.id, e.target.value)}
+            onBlur={() => onTitleBlur(node)}
+            placeholder="Folder title…"
+          />
+        </section>
+
+        {showDividerAfter && renderDivider(node.id)}
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <section
+        ref={(el) => setSectionRef(node.id, el)}
+        data-drop-doc-id={node.id}
+        data-drop-doc-title={node.title}
+        onDragOver={(e) => {
+          if (!hasExternalFiles(e.dataTransfer) && !isBlockDrag(e.dataTransfer) && !isEntityDrag(e.dataTransfer)) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'copy';
+          setCanvasDropDocId(node.id);
+          setCanvasDropAfterId(null);
+        }}
+        onDragLeave={() => {
+          if (canvasDropDocId === node.id) setCanvasDropDocId(null);
+        }}
+        onDrop={(e) => {
+          if (e.defaultPrevented) {
+            setCanvasDropDocId(null);
+            return;
+          }
+          if (isEntityDrag(e.dataTransfer)) {
+            const raw = e.dataTransfer.getData('application/x-trithemius-entity');
+            if (!raw) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setCanvasDropDocId(null);
+            setCanvasDropAfterId(null);
+            let entityId = raw;
+            let variantId: string | undefined;
+            try {
+              const parsed = JSON.parse(raw) as { entityId?: string; variantId?: string };
+              if (parsed.entityId) entityId = parsed.entityId;
+              if (parsed.variantId) variantId = parsed.variantId;
+            } catch {
+              // ignore
+            }
+            void onAppendEntityToDoc(node.id, entityId, variantId);
+            return;
+          }
+          if (isBlockDrag(e.dataTransfer)) {
+            const blkId = e.dataTransfer.getData('application/x-trithemius-block');
+            if (!blkId) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setCanvasDropDocId(null);
+            setCanvasDropAfterId(null);
+            void onAppendBlockToDoc(node.id, blkId);
+            return;
+          }
+          if (!hasExternalFiles(e.dataTransfer)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setCanvasDropDocId(null);
+          setCanvasDropAfterId(null);
+          const files = Array.from(e.dataTransfer.files);
+          if (files.length > 0) {
+            onPendingDocDrop(node.id, node.title, files);
+          }
+        }}
+        className={`${viewMode === 'continuous' ? 'continuous-section' : 'writing-paper section-sheet'} ${isContinuation ? 'is-continuation' : ''} ${isActive ? 'is-active' : 'is-inactive'} ${canvasDropDocId === node.id ? 'is-doc-drop-target' : ''}`}
+        onClick={() => {
+          if (!isActive) {
+            setAutoFocusEditor(true);
+            setActiveId(node.id);
+          }
+        }}
+      >
+        {isContinuation && viewMode === 'continuous' ? (
+          <div className="continuation-working-header" onClick={(e) => e.stopPropagation()}>
+            <span className="continuation-tag" title="Text only: excluded as a heading during PDF & EPUB export">
+              Part · No Heading
+            </span>
+            <input
+              className="continuation-title-input"
+              value={currentTitle}
+              onChange={(e) => setTitleDraft(node.id, e.target.value)}
+              onBlur={() => onTitleBlur(node)}
+              placeholder="Working section note (hidden on export)…"
+            />
+            <div className="inline-role-controls">
+              <select
+                className="inline-role-select"
+                aria-label={`Compile role for ${node.title}`}
+                value={node.compileRole ?? 'auto'}
+                onChange={(e) => onChangeRole(node, e.target.value as SectionRole)}
+              >
+                {ROLE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <label className="inline-pagebreak-toggle" title="Start this part on a fresh page in PDF/EPUB">
+                <input
+                  type="checkbox"
+                  checked={Boolean(node.pageBreakBefore)}
+                  onChange={(e) => onTogglePageBreak(node, e.target.checked)}
+                />
+                Page break
+              </label>
+              <button
+                type="button"
+                className="inline-role-select"
+                style={{ cursor: 'pointer' }}
+                title="Move out of binder tree into Reusable Content Blocks and insert as a block link"
+                onClick={() => onConvertNodeToBlock(node)}
+              >
+                → Block
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="doc-role-bar" onClick={(e) => e.stopPropagation()}>
+              {zone !== 'body' && kindMeta ? (
+                <>
+                  <span className="badge badge-primary">{kindMeta.label}</span>
+                  {kindMeta.hint && (
+                    <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{kindMeta.hint}</span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="badge">{roleLabelText(effectiveRole)}</span>
+                  <select
+                    className="inline-role-select"
+                    aria-label={`Compile role for ${node.title}`}
+                    value={node.compileRole ?? 'auto'}
+                    onChange={(e) => onChangeRole(node, e.target.value as SectionRole)}
+                  >
+                    {ROLE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{t('write.pageStart')}:</span>
+                <PageStartPillSelect
+                  value={node.pageStart}
+                  pageBreakBefore={node.pageBreakBefore}
+                  titlePrefix={node.title}
+                  onChange={(ps) => onChangePageStart(node, ps)}
+                />
+              </span>
+            </div>
+            <input
+              className="doc-title-input"
+              value={currentTitle}
+              onChange={(e) => setTitleDraft(node.id, e.target.value)}
+              onBlur={() => onTitleBlur(node)}
+              placeholder="Section title…"
+            />
+          </>
+        )}
+
+        {isActive ? (
+          <Editor
+            key={`${node.id}-${docVersion}`}
+            projectId={project.id}
+            docId={node.id}
+            initialContent={docData.doc}
+            entities={entities}
+            blocks={blocks}
+            blockDisplayMode={blockDisplayMode}
+            onChangeBlockDisplayMode={onChangeBlockDisplayMode}
+            blockUsage={blockUsage}
+            entityUsage={entityUsage}
+            orderedDocIds={orderedDocIds}
+            onNavigateToDoc={(dId) => onScrollToAndActivate(dId, true)}
+            onBlockUpdated={async () => {
+              await onRefreshAll();
+              onBumpPreviewNonce();
+            }}
+            onEntityUpdated={async () => {
+              await onRefreshAll();
+              onBumpPreviewNonce();
+            }}
+            pendingInsertBlock={pendingInsertBlock}
+            pendingInsertEntity={pendingInsertEntity}
+            fontFamily={editorFontFamily}
+            autoFocus={autoFocusEditor}
+            onChange={(json) => onScheduleDocSave(node.id, json)}
+          />
+        ) : (
+          <StaticDocView
+            doc={docData.doc}
+            entities={entityMap}
+            blocks={blockMap}
+            blockDisplayMode={blockDisplayMode}
+            blockUsage={blockUsage}
+            onOpenBlockWindow={(blkId) =>
+              openDedicatedWindow(
+                `/project/${project.id}/blocks?blockId=${encodeURIComponent(blkId)}`,
+                `trithemius-blocks-${project.id}`,
+                1040,
+                740
+              )
+            }
+            onNavigateToDoc={(dId) => onScrollToAndActivate(dId, true)}
+            onRemoveBlockRef={(blkId, occIdx) => void onRemoveBlockRefFromDoc(node.id, blkId, occIdx)}
+            fontFamily={editorFontFamily}
+          />
+        )}
+      </section>
+
+      {showDividerAfter && renderDivider(node.id)}
+    </div>
+  );
+}

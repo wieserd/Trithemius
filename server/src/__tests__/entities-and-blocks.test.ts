@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import AdmZip from 'adm-zip';
 import { setupTestEnv } from './helpers/testEnv.js';
@@ -19,6 +20,7 @@ const {
   clearEntityPortrait,
   getEntityPortraitPath,
   saveBlock,
+  loadBlock,
   loadBlocks,
   exportBlocksJson,
   importBlocksJson,
@@ -33,6 +35,7 @@ const { escapeLatex, serializeProjectToLatex } = await import('../latex/serializ
 const { compileLatexToPdf } = await import('../latex/compiler.js');
 const { cleanupAllPreviews } = await import('../latex/previewService.js');
 const { compileProjectToEpub } = await import('../epub/compiler.js');
+const { createApp } = await import('../app.js');
 const { runAddon } = await import('../addons/registry.js');
 
 test.after(async () => {
@@ -467,4 +470,128 @@ test('19. Export & Import Reusable Content Blocks (JSON): append (with ID & nest
     () => importBlocksJson(proj.id, exportedAll.json, 'merge' as unknown as 'append'),
     /Import mode must be/
   );
+});
+
+test('20. Deleting a block removes all instances from manuscript docs and nested blocks, while removing a single ref keeps the block', async () => {
+  const proj = await createProject({ title: 'Block Deletion Proof', author: 'Daniel', withStarterDoc: false });
+  const { node: docA } = await createBinderNode(proj.id, { title: 'Section A', type: 'doc' });
+  const { node: docB } = await createBinderNode(proj.id, { title: 'Section B', type: 'doc' });
+
+  const blkTarget = await saveBlock(proj.id, {
+    title: 'Target Axiom',
+    doc: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Disposable axiom.' }] }],
+    },
+  });
+  const blkParent = await saveBlock(proj.id, {
+    title: 'Wrapper Axiom',
+    doc: {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Outer intro.' }] },
+        { type: 'blockRef', attrs: { blockId: blkTarget.id, displayMode: 'full' } },
+      ],
+    },
+  });
+
+  // Insert blkTarget twice in docA (alongside prose) and once as the sole node in docB
+  await saveDoc(proj.id, {
+    id: docA.id,
+    doc: {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Keep this prose.' }] },
+        { type: 'blockRef', attrs: { blockId: blkTarget.id, displayMode: 'full' } },
+        { type: 'blockRef', attrs: { blockId: blkTarget.id, displayMode: 'link' } },
+      ],
+    },
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+  });
+  await saveDoc(proj.id, {
+    id: docB.id,
+    doc: {
+      type: 'doc',
+      content: [{ type: 'blockRef', attrs: { blockId: blkTarget.id, displayMode: 'full' } }],
+    },
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+  });
+
+  const app = await createApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. Remove a single blockRef instance from docA via doc update -> blkTarget still exists in library and remaining sites
+    const putDocRes = await fetch(`${baseUrl}/api/projects/${proj.id}/docs/${docA.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        doc: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Keep this prose.' }] },
+            { type: 'blockRef', attrs: { blockId: blkTarget.id, displayMode: 'link' } },
+          ],
+        },
+      }),
+    });
+    assert.equal(putDocRes.status, 200);
+
+    const blocksBeforeDeleteRes = await fetch(`${baseUrl}/api/projects/${proj.id}/blocks`);
+    assert.equal(blocksBeforeDeleteRes.status, 200);
+    const blocksBeforeDelete = (await blocksBeforeDeleteRes.json()) as {
+      blocks: Array<{ id: string }>;
+      usage: Record<string, { count: number }>;
+    };
+    assert.ok(blocksBeforeDelete.blocks.some((b) => b.id === blkTarget.id));
+    assert.equal(blocksBeforeDelete.usage[blkTarget.id]?.count, 3); // 1 in docA + 1 in docB + 1 in blkParent
+
+    // 2. Permanently delete blkTarget -> removes all 3 remaining instances across docA, docB, and blkParent
+    const delRes = await fetch(`${baseUrl}/api/projects/${proj.id}/blocks/${blkTarget.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    const delBody = (await delRes.json()) as {
+      ok: boolean;
+      removedInstances: number;
+      updatedDocIds: string[];
+      updatedBlockIds: string[];
+    };
+    assert.equal(delBody.ok, true);
+    assert.equal(delBody.removedInstances, 3);
+    assert.ok(delBody.updatedDocIds.includes(docA.id));
+    assert.ok(delBody.updatedDocIds.includes(docB.id));
+    assert.ok(delBody.updatedBlockIds.includes(blkParent.id));
+
+    const loadedDocA = await loadDoc(proj.id, docA.id);
+    assert.equal(loadedDocA.doc.content?.length, 1);
+    assert.equal(loadedDocA.doc.content?.[0].content?.[0].text, 'Keep this prose.');
+
+    const loadedDocB = await loadDoc(proj.id, docB.id);
+    assert.deepEqual(loadedDocB.doc.content, [{ type: 'paragraph' }]);
+
+    const loadedParent = await loadBlock(proj.id, blkParent.id);
+    assert.ok(loadedParent);
+    assert.equal(loadedParent.doc.content?.length, 1);
+    assert.equal(loadedParent.doc.content?.[0].type, 'paragraph');
+
+    const blocksAfterRes = await fetch(`${baseUrl}/api/projects/${proj.id}/blocks`);
+    assert.equal(blocksAfterRes.status, 200);
+    const blocksAfter = (await blocksAfterRes.json()) as {
+      blocks: Array<{ id: string }>;
+      usage: Record<string, { count: number }>;
+    };
+    assert.ok(!blocksAfter.blocks.some((b) => b.id === blkTarget.id));
+    assert.equal(blocksAfter.usage[blkTarget.id], undefined);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
