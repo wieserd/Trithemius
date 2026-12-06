@@ -155,6 +155,15 @@ const TRANSLATIONS: Record<UiLanguage, Record<string, string>> = {
     'settings.foldersTitle': 'Studio Storage Folders',
     'settings.reveal': 'Reveal in Finder',
     'settings.aboutCredit': '2027 Created by Daniel Wieser',
+
+    // Reusable Blocks JSON Export & Import
+    'blocks.exportJson': 'Export JSON',
+    'blocks.exportSingleJson': 'Export block as JSON',
+    'blocks.importJson': 'Import JSON',
+    'blocks.importAppend': 'Append',
+    'blocks.importAppendDesc': 'Keep existing blocks and add imported ones',
+    'blocks.importReplace': 'Replace',
+    'blocks.importReplaceDesc': 'Remove current blocks and replace with imported file',
   },
 
   de: {
@@ -279,6 +288,14 @@ const TRANSLATIONS: Record<UiLanguage, Record<string, string>> = {
     'settings.foldersTitle': 'Programmordner',
     'settings.reveal': 'Im Finder zeigen',
     'settings.aboutCredit': '2027 Created by Daniel Wieser',
+
+    'blocks.exportJson': 'JSON exportieren',
+    'blocks.exportSingleJson': 'Block als JSON exportieren',
+    'blocks.importJson': 'JSON importieren',
+    'blocks.importAppend': 'Anhängen (Append)',
+    'blocks.importAppendDesc': 'Vorhandene Blöcke behalten und importierte hinzufügen',
+    'blocks.importReplace': 'Ersetzen (Replace)',
+    'blocks.importReplaceDesc': 'Aktuelle Blöcke entfernen und durch Datei ersetzen',
   },
 
   es: {
@@ -403,6 +420,14 @@ const TRANSLATIONS: Record<UiLanguage, Record<string, string>> = {
     'settings.foldersTitle': 'Carpetas del estudio',
     'settings.reveal': 'Mostrar en Finder',
     'settings.aboutCredit': '2027 Created by Daniel Wieser',
+
+    'blocks.exportJson': 'Exportar JSON',
+    'blocks.exportSingleJson': 'Exportar bloque como JSON',
+    'blocks.importJson': 'Importar JSON',
+    'blocks.importAppend': 'Añadir (Append)',
+    'blocks.importAppendDesc': 'Mantener bloques actuales y añadir los importados',
+    'blocks.importReplace': 'Reemplazar (Replace)',
+    'blocks.importReplaceDesc': 'Eliminar bloques actuales y reemplazar con el archivo',
   },
 
   it: {
@@ -527,6 +552,14 @@ const TRANSLATIONS: Record<UiLanguage, Record<string, string>> = {
     'settings.foldersTitle': 'Cartelle dello studio',
     'settings.reveal': 'Mostra nel Finder',
     'settings.aboutCredit': '2027 Created by Daniel Wieser',
+
+    'blocks.exportJson': 'Esporta JSON',
+    'blocks.exportSingleJson': 'Esporta blocco come JSON',
+    'blocks.importJson': 'Importa JSON',
+    'blocks.importAppend': 'Aggiungi (Append)',
+    'blocks.importAppendDesc': 'Mantieni i blocchi esistenti e aggiungi quelli importati',
+    'blocks.importReplace': 'Sostituisci (Replace)',
+    'blocks.importReplaceDesc': 'Rimuovi i blocchi attuali e sostituisci con il file',
   },
 
   ru: {
@@ -651,6 +684,14 @@ const TRANSLATIONS: Record<UiLanguage, Record<string, string>> = {
     'settings.foldersTitle': 'Папки студии',
     'settings.reveal': 'Показать в Finder',
     'settings.aboutCredit': '2027 Created by Daniel Wieser',
+
+    'blocks.exportJson': 'Экспорт JSON',
+    'blocks.exportSingleJson': 'Экспорт блока в JSON',
+    'blocks.importJson': 'Импорт JSON',
+    'blocks.importAppend': 'Добавить (Append)',
+    'blocks.importAppendDesc': 'Сохранить текущие блоки и добавить импортированные',
+    'blocks.importReplace': 'Заменить (Replace)',
+    'blocks.importReplaceDesc': 'Удалить текущие блоки и заменить их из файла',
   },
 };
 

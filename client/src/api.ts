@@ -194,6 +194,39 @@ export const api = {
     }),
   deleteBlock: (id: string, blockId: string) =>
     apiJson<{ ok: boolean }>(`/api/projects/${id}/blocks/${blockId}`, { method: 'DELETE' }),
+  exportBlocksJsonBlob: async (
+    id: string,
+    opts?: { blockId?: string; folder?: string }
+  ): Promise<{ blob: Blob; fileName: string }> => {
+    const qs = new URLSearchParams();
+    if (opts?.blockId) qs.set('blockId', opts.blockId);
+    if (opts?.folder) qs.set('folder', opts.folder);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await fetch(`/api/projects/${id}/blocks/export-json${suffix}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: 'Blocks export failed' }));
+      throw new Error((err as { error?: string }).error || 'Blocks export failed');
+    }
+    const cd = res.headers.get('content-disposition') ?? '';
+    const match = cd.match(/filename="([^"]+)"/i);
+    return {
+      blob: await res.blob(),
+      fileName: match?.[1] || 'blocks.json',
+    };
+  },
+  importBlocksJson: (id: string, file: File, mode: 'append' | 'replace') => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('mode', mode);
+    return apiJson<{
+      mode: 'append' | 'replace';
+      importedCount: number;
+      replacedCount: number;
+      remappedIds: Record<string, string>;
+      blocks: ContentBlock[];
+      usage: Record<string, UsageStat>;
+    }>(`/api/projects/${id}/blocks/import-json`, { method: 'POST', body: fd });
+  },
   convertNodeToBlock: (
     id: string,
     nodeId: string,

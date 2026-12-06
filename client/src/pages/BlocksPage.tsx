@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import {
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   ExternalLink,
   Folder,
   Plus,
   Search,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
-import { api, openDedicatedWindow } from '../api';
+import { api, openDedicatedWindow, triggerBlobDownload } from '../api';
 import { ContentBlock, TipTapNode } from '../types';
 import { broadcastLocalSync, useProjectSync } from '../hooks/useProjectSync';
+import { useI18n } from '../i18n';
 import { ProjectTopBar } from '../components/ProjectTopBar';
 import { Editor } from '../components/Editor';
 import { RichDocBody } from '../components/RichBlockContent';
@@ -21,6 +25,7 @@ export function BlocksPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const [searchParams] = useSearchParams();
   const initialBlockId = searchParams.get('blockId');
+  const { t } = useI18n();
   const { project, entities, blocks, blockUsage, loading, error, refreshAll } = useProjectSync(projectId);
 
   const [newTitle, setNewTitle] = useState('');
@@ -39,6 +44,13 @@ export function BlocksPage() {
   const [folderDraft, setFolderDraft] = useState('');
   const [docDraft, setDocDraft] = useState<TipTapNode | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const [ioBusy, setIoBusy] = useState(false);
+  const [pageNotice, setPageNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImportModeRef = useRef<'append' | 'replace'>('append');
 
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
@@ -102,10 +114,24 @@ export function BlocksPage() {
         e.preventDefault();
         void saveRef.current();
       }
+      if (e.key === 'Escape') {
+        setImportMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
+
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setImportMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [importMenuOpen]);
 
   if (loading) return <div style={{ padding: 40, color: 'var(--ink-muted)' }}>Loading blocks…</div>;
   if (error || !project) return <div style={{ padding: 40, color: 'var(--danger)' }}>{error || 'Project not found'}</div>;
@@ -116,6 +142,99 @@ export function BlocksPage() {
     setFolderDraft(blk.folder ?? '');
     setDocDraft(blk.doc);
     setStatusMsg(null);
+  };
+
+  const handleExportJson = async (blockId?: string) => {
+    setIoBusy(true);
+    setPageNotice(null);
+    try {
+      const { blob, fileName } = await api.exportBlocksJsonBlob(
+        project.id,
+        blockId ? { blockId } : undefined
+      );
+      triggerBlobDownload(blob, fileName);
+      setPageNotice({
+        kind: 'ok',
+        text: `Exported ${blockId ? 'block' : `${blocks.length} block(s)`} to ${fileName}.`,
+      });
+    } catch (err) {
+      setPageNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to export blocks JSON',
+      });
+    } finally {
+      setIoBusy(false);
+    }
+  };
+
+  const triggerImportPicker = (mode: 'append' | 'replace') => {
+    setImportMenuOpen(false);
+    pendingImportModeRef.current = mode;
+    importInputRef.current?.click();
+  };
+
+  const handleImportFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const mode = pendingImportModeRef.current;
+    if (mode === 'replace' && blocks.length > 0) {
+      const confirmed = confirm(
+        `Replace all ${blocks.length} existing block(s) with "${file.name}"? Existing blocks not in the file will be removed.`
+      );
+      if (!confirmed) return;
+    }
+
+    setIoBusy(true);
+    setPageNotice(null);
+    try {
+      const res = await api.importBlocksJson(project.id, file, mode);
+      if (selected) {
+        const refreshedSelected = res.blocks.find((b) => b.id === selected.id) ?? null;
+        if (refreshedSelected) {
+          selectBlock(refreshedSelected);
+        } else if (mode === 'replace') {
+          setSelected(res.blocks[0] ?? null);
+          if (res.blocks[0]) {
+            setTitleDraft(res.blocks[0].title);
+            setFolderDraft(res.blocks[0].folder ?? '');
+            setDocDraft(res.blocks[0].doc);
+          } else {
+            setTitleDraft('');
+            setFolderDraft('');
+            setDocDraft(null);
+          }
+        }
+      } else if (res.blocks.length > 0) {
+        selectBlock(res.blocks[0]);
+      }
+
+      broadcastLocalSync(project.id, 'blocks');
+      await refreshAll();
+
+      const remappedCount = Object.keys(res.remappedIds).length;
+      if (mode === 'replace') {
+        setPageNotice({
+          kind: 'ok',
+          text: `Replaced ${res.replacedCount} block(s) with ${res.importedCount} imported block(s).`,
+        });
+      } else {
+        const remapNote =
+          remappedCount > 0 ? ` (${remappedCount} duplicate ID(s) assigned fresh IDs)` : '';
+        setPageNotice({
+          kind: 'ok',
+          text: `Imported ${res.importedCount} block(s) (appended)${remapNote}.`,
+        });
+      }
+    } catch (err) {
+      setPageNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to import blocks JSON',
+      });
+    } finally {
+      setIoBusy(false);
+    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -162,26 +281,145 @@ export function BlocksPage() {
           <div style={{ fontSize: 13, color: 'var(--ink-muted)' }}>
             Define reusable text modules outside the binder tree, organize them in folders, and insert them anywhere.
           </div>
-          <form onSubmit={handleCreate} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input
-              className="input"
-              style={{ width: 200 }}
-              placeholder="New block title…"
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-            />
-            <input
-              className="input"
-              style={{ width: 150 }}
-              placeholder="Folder (optional)"
-              value={newFolder}
-              onChange={(e) => setNewFolder(e.target.value)}
-            />
-            <button type="submit" className="btn btn-primary btn-sm">
-              <Plus size={13} /> New Block
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={blocks.length === 0 || ioBusy}
+              onClick={() => void handleExportJson()}
+              title={t('blocks.exportJson')}
+            >
+              <Download size={13} /> {t('blocks.exportJson')}
             </button>
-          </form>
+
+            <div ref={importMenuRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={ioBusy}
+                onClick={() => setImportMenuOpen((v) => !v)}
+                aria-expanded={importMenuOpen}
+              >
+                <Upload size={13} /> {t('blocks.importJson')} <ChevronDown size={12} />
+              </button>
+
+              {importMenuOpen && (
+                <div
+                  className="card"
+                  style={{
+                    position: 'absolute',
+                    right: 0,
+                    top: 'calc(100% + 6px)',
+                    width: 260,
+                    padding: 6,
+                    zIndex: 60,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.16)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{
+                      width: '100%',
+                      justifyContent: 'flex-start',
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: 2,
+                      padding: '8px 10px',
+                      height: 'auto',
+                      textAlign: 'left',
+                    }}
+                    onClick={() => triggerImportPicker('append')}
+                  >
+                    <strong style={{ fontSize: 12.5 }}>{t('blocks.importAppend')}</strong>
+                    <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 400, whiteSpace: 'normal' }}>
+                      {t('blocks.importAppendDesc')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{
+                      width: '100%',
+                      justifyContent: 'flex-start',
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: 2,
+                      padding: '8px 10px',
+                      height: 'auto',
+                      textAlign: 'left',
+                      color: 'var(--danger)',
+                    }}
+                    onClick={() => triggerImportPicker('replace')}
+                  >
+                    <strong style={{ fontSize: 12.5 }}>{t('blocks.importReplace')}</strong>
+                    <span style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 400, whiteSpace: 'normal' }}>
+                      {t('blocks.importReplaceDesc')}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: 'none' }}
+                onChange={handleImportFileSelected}
+              />
+            </div>
+
+            <form onSubmit={handleCreate} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                className="input"
+                style={{ width: 190 }}
+                placeholder="New block title…"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+              />
+              <input
+                className="input"
+                style={{ width: 140 }}
+                placeholder="Folder (optional)"
+                value={newFolder}
+                onChange={(e) => setNewFolder(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm">
+                <Plus size={13} /> New Block
+              </button>
+            </form>
+          </div>
         </div>
+
+        {pageNotice && (
+          <div
+            className="card"
+            style={{
+              padding: '9px 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              fontSize: 13,
+              color: pageNotice.kind === 'error' ? 'var(--danger)' : 'var(--ok)',
+              borderColor: pageNotice.kind === 'error' ? 'var(--danger)' : 'var(--ok)',
+            }}
+          >
+            <span>{pageNotice.text}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ padding: 2 }}
+              onClick={() => setPageNotice(null)}
+              title="Dismiss"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: 16, alignItems: 'start' }}>
           <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
@@ -308,6 +546,15 @@ export function BlocksPage() {
                   </button>
                   <button
                     type="button"
+                    className="btn btn-sm"
+                    disabled={ioBusy}
+                    onClick={() => void handleExportJson(selected.id)}
+                    title={t('blocks.exportSingleJson')}
+                  >
+                    <Download size={13} />
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-danger btn-sm"
                     onClick={async () => {
                       const count = blockUsage[selected.id]?.count ?? 0;
@@ -329,7 +576,7 @@ export function BlocksPage() {
 
                 <Editor
                   projectId={project.id}
-                  docId={`block-${selected.id}`}
+                  docId={`block-${selected.id}-${selected.updatedAt}`}
                   initialContent={docDraft}
                   entities={entities}
                   blocks={blocks}

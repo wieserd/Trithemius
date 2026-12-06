@@ -1,17 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   Blocks,
   ChevronDown,
   ChevronRight,
+  Download,
   ExternalLink,
   Folder,
   GripVertical,
   Plus,
   Search,
+  Upload,
 } from 'lucide-react';
-import { api, openDedicatedWindow } from '../api';
+import { api, openDedicatedWindow, triggerBlobDownload } from '../api';
 import { ContentBlock, Entity, UsageStat } from '../types';
 import { broadcastLocalSync } from '../hooks/useProjectSync';
+import { useI18n } from '../i18n';
 import { RichDocBody } from './RichBlockContent';
 
 interface BlocksSidebarPanelProps {
@@ -37,9 +40,13 @@ export function BlocksSidebarPanel({
   onNavigateToDoc,
   onRefresh,
 }: BlocksSidebarPanelProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'used' | 'unused'>('all');
   const [showNew, setShowNew] = useState(false);
+  const [showImportModes, setShowImportModes] = useState(false);
+  const [ioBusy, setIoBusy] = useState(false);
+  const [ioStatus, setIoStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newFolder, setNewFolder] = useState('');
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
@@ -49,6 +56,8 @@ export function BlocksSidebarPanel({
     top: number;
     left: number;
   } | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImportModeRef = useRef<'append' | 'replace'>('append');
 
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
@@ -105,10 +114,61 @@ export function BlocksSidebarPanel({
     );
   };
 
+  const handleExportAll = async () => {
+    setIoBusy(true);
+    setIoStatus(null);
+    try {
+      const { blob, fileName } = await api.exportBlocksJsonBlob(projectId);
+      triggerBlobDownload(blob, fileName);
+      setIoStatus({ kind: 'ok', text: `Exported ${blocks.length} block(s).` });
+    } catch (err) {
+      setIoStatus({ kind: 'error', text: err instanceof Error ? err.message : 'Export failed' });
+    } finally {
+      setIoBusy(false);
+    }
+  };
+
+  const triggerImport = (mode: 'append' | 'replace') => {
+    pendingImportModeRef.current = mode;
+    setShowImportModes(false);
+    importInputRef.current?.click();
+  };
+
+  const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const mode = pendingImportModeRef.current;
+    if (mode === 'replace' && blocks.length > 0) {
+      const confirmed = confirm(
+        `Replace all ${blocks.length} existing block(s) with "${file.name}"? Existing blocks not in the file will be removed.`
+      );
+      if (!confirmed) return;
+    }
+    setIoBusy(true);
+    setIoStatus(null);
+    try {
+      const res = await api.importBlocksJson(projectId, file, mode);
+      broadcastLocalSync(projectId, 'blocks');
+      await onRefresh();
+      setIoStatus({
+        kind: 'ok',
+        text:
+          mode === 'replace'
+            ? `Replaced with ${res.importedCount} block(s).`
+            : `Appended ${res.importedCount} block(s).`,
+      });
+    } catch (err) {
+      setIoStatus({ kind: 'error', text: err instanceof Error ? err.message : 'Import failed' });
+    } finally {
+      setIoBusy(false);
+    }
+  };
+
   return (
     <div className="blocks-sidebar-panel">
       <div className="blocks-sidebar-controls">
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
           <div style={{ position: 'relative', flex: 1 }}>
             <Search
               size={12}
@@ -130,6 +190,24 @@ export function BlocksSidebarPanel({
           </div>
           <button
             type="button"
+            className="btn btn-sm"
+            disabled={blocks.length === 0 || ioBusy}
+            onClick={() => void handleExportAll()}
+            title={t('blocks.exportJson')}
+          >
+            <Download size={12} />
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={ioBusy}
+            onClick={() => setShowImportModes((v) => !v)}
+            title={t('blocks.importJson')}
+          >
+            <Upload size={12} />
+          </button>
+          <button
+            type="button"
             className="btn btn-primary btn-sm"
             onClick={() => setShowNew((v) => !v)}
             title="Define new Content Block"
@@ -137,6 +215,62 @@ export function BlocksSidebarPanel({
             <Plus size={12} />
           </button>
         </div>
+
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: 'none' }}
+          onChange={handleImportFile}
+        />
+
+        {showImportModes && (
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
+              disabled={ioBusy}
+              onClick={() => triggerImport('append')}
+              title={t('blocks.importAppendDesc')}
+            >
+              {t('blocks.importAppend')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
+              disabled={ioBusy}
+              onClick={() => triggerImport('replace')}
+              title={t('blocks.importReplaceDesc')}
+            >
+              {t('blocks.importReplace')}
+            </button>
+          </div>
+        )}
+
+        {ioStatus && (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 11.5,
+              color: ioStatus.kind === 'error' ? 'var(--danger)' : 'var(--ok)',
+            }}
+          >
+            <span>{ioStatus.text}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ padding: '0 4px', fontSize: 11 }}
+              onClick={() => setIoStatus(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         <div className="segmented-control" style={{ width: '100%' }}>
           <button

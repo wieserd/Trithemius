@@ -38,6 +38,8 @@ const {
   getEntityPortraitPath,
   saveBlock,
   loadBlocks,
+  exportBlocksJson,
+  importBlocksJson,
   convertBinderNodeToBlock,
   computeUsageStats,
   buildResolveContext,
@@ -1507,4 +1509,117 @@ test('18. 3-Zone Book Structure: Separate Book Title, Classic Front Matter (hidd
   assert.ok(!afterTrash.binder.some((n) => n.id === bodyBlank.id));
   assert.ok(afterTrash.trash.some((n) => n.id === synopsisNode.id));
   assert.ok(afterTrash.trash.some((n) => n.id === bodyBlank.id));
+});
+
+test('19. Export & Import Reusable Content Blocks (JSON): append (with ID & nested blockRef remapping) and replace', async () => {
+  const proj = await createProject({ title: 'Block Exchange Lab', author: 'Daniel', withStarterDoc: false });
+  const { node: doc1 } = await createBinderNode(proj.id, { title: 'Section One', type: 'doc' });
+
+  const child = await saveBlock(proj.id, {
+    title: 'Core Rule',
+    folder: 'Definitions',
+    tags: ['core'],
+    doc: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Original child rule.' }] }],
+    },
+  });
+
+  const parent = await saveBlock(proj.id, {
+    title: 'Wrapped Callout',
+    folder: 'Callouts',
+    tags: ['callout'],
+    doc: {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Wrapper start:' }] },
+        { type: 'blockRef', attrs: { blockId: child.id, displayMode: 'full' } },
+      ],
+    },
+  });
+
+  await saveDoc(proj.id, {
+    id: doc1.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [{ type: 'blockRef', attrs: { blockId: child.id, displayMode: 'full' } }],
+    },
+  });
+
+  // Full export
+  const exportedAll = await exportBlocksJson(proj.id);
+  assert.ok(exportedAll.fileName.endsWith('-blocks.json'));
+  assert.equal(exportedAll.count, 2);
+  const parsedAll = JSON.parse(exportedAll.json);
+  assert.equal(parsedAll.schemaVersion, 1);
+  assert.equal(parsedAll.kind, 'trithemius-blocks');
+  assert.equal(parsedAll.blocks.length, 2);
+
+  // Single-block & folder exports
+  const exportedSingle = await exportBlocksJson(proj.id, { blockId: child.id });
+  assert.equal(exportedSingle.count, 1);
+  assert.equal(JSON.parse(exportedSingle.json).blocks[0].id, child.id);
+
+  const exportedFolder = await exportBlocksJson(proj.id, { folder: 'Definitions' });
+  assert.equal(exportedFolder.count, 1);
+  assert.equal(JSON.parse(exportedFolder.json).blocks[0].title, 'Core Rule');
+
+  // Append into the SAME project -> collides on IDs, so both get fresh UUIDs AND nested blockRef is remapped
+  const appendSame = await importBlocksJson(proj.id, exportedAll.json, 'append');
+  assert.equal(appendSame.mode, 'append');
+  assert.equal(appendSame.importedCount, 2);
+  assert.equal(appendSame.replacedCount, 0);
+  assert.equal(appendSame.blocks.length, 4);
+  const remappedChildId = appendSame.remappedIds[child.id];
+  const remappedParentId = appendSame.remappedIds[parent.id];
+  assert.ok(remappedChildId && remappedChildId !== child.id);
+  assert.ok(remappedParentId && remappedParentId !== parent.id);
+
+  // Modify original child block text -> appended parent copy should still resolve to imported child copy text!
+  await saveBlock(proj.id, {
+    id: child.id,
+    title: child.title,
+    doc: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Edited original rule.' }] }],
+    },
+  });
+  const afterEditBlocks = await loadBlocks(proj.id);
+  const appendedParent = afterEditBlocks.find((b) => b.id === remappedParentId)!;
+  const ctx = buildResolveContext(await loadEntities(proj.id), afterEditBlocks);
+  const appendedPlain = tipTapToPlainText(appendedParent.doc, ctx);
+  assert.ok(appendedPlain.includes('Original child rule.'), `Expected nested blockRef to point to remapped copy, got: ${appendedPlain}`);
+  assert.ok(!appendedPlain.includes('Edited original rule.'));
+
+  // Append into a fresh second project -> no collisions, original IDs preserved
+  const proj2 = await createProject({ title: 'Target Project', author: 'Daniel', withStarterDoc: false });
+  const appendFresh = await importBlocksJson(proj2.id, exportedAll.json, 'append');
+  assert.equal(Object.keys(appendFresh.remappedIds).length, 0);
+  assert.equal(appendFresh.blocks.length, 2);
+  assert.ok(appendFresh.blocks.some((b) => b.id === child.id));
+  assert.ok(appendFresh.blocks.some((b) => b.id === parent.id));
+
+  // Replace back into the first project using original 2-block export JSON
+  const replaced = await importBlocksJson(proj.id, exportedAll.json, 'replace');
+  assert.equal(replaced.mode, 'replace');
+  assert.equal(replaced.replacedCount, 4);
+  assert.equal(replaced.importedCount, 2);
+  assert.equal(replaced.blocks.length, 2);
+  assert.ok(replaced.blocks.some((b) => b.id === child.id));
+  assert.ok(replaced.blocks.some((b) => b.id === parent.id));
+
+  const doc1Loaded = await loadDoc(proj.id, doc1.id);
+  const ctxAfterReplace = buildResolveContext(await loadEntities(proj.id), replaced.blocks);
+  assert.ok(tipTapToPlainText(doc1Loaded.doc, ctxAfterReplace).includes('Original child rule.'));
+
+  // Error handling checks
+  await assert.rejects(() => importBlocksJson(proj.id, '{bad json', 'append'), /Invalid JSON file/);
+  await assert.rejects(() => importBlocksJson(proj.id, JSON.stringify({ blocks: [] }), 'append'), /no blocks/i);
+  await assert.rejects(
+    () => importBlocksJson(proj.id, exportedAll.json, 'merge' as unknown as 'append'),
+    /Import mode must be/
+  );
 });
