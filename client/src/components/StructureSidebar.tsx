@@ -1,17 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
-  FilePlus2,
   FileText,
   Folder,
   FolderPlus,
   Plus,
+  Trash2,
   Upload,
 } from 'lucide-react';
-import { BinderNode, SectionRole, TemplateDetail } from '../types';
+import {
+  BinderNode,
+  BookZone,
+  PageStartRule,
+  ProjectMeta,
+  SectionRole,
+  SpecialPageKind,
+  TemplateDetail,
+} from '../types';
 import { ROLE_OPTIONS, resolveClientRole, roleBadgeText, roleLabelText } from '../utils/sectionRoles';
 import {
   DropImportPayload,
@@ -22,19 +31,45 @@ import {
   isDescendant,
   moveNodeInTree,
 } from '../utils/binderTree';
+import {
+  getSpecialKindMeta,
+  getZoneBadgeSummary,
+  moveNodeAcrossZones,
+} from '../utils/bookStructure';
+import { PageStartPillSelect } from './SpecialPageCards';
+import {
+  AddSectionPopover,
+  InsertNodePayload,
+  NodeContextMenu,
+  collectPresentSpecialKinds,
+} from './SectionActionMenu';
+import { useI18n } from '../i18n';
 
 interface StructureSidebarProps {
   projectId?: string;
+  project?: ProjectMeta;
   embedded?: boolean;
+  frontMatter?: BinderNode[];
   binder: BinderNode[];
+  backMatter?: BinderNode[];
   activeNodeId: string | null;
   totalWords: number;
   activeTemplate?: TemplateDetail | null;
   onSelectNode: (node: BinderNode) => void;
   onInsertAfter: (afterNodeId: string) => void;
   onInsertInside: (folderId: string | null, type: 'doc' | 'folder') => void;
+  onCreateZoneNode?: (zone: BookZone, specialKind: SpecialPageKind, title: string, pageStart: PageStartRule) => void;
+  onInsertItem?: (payload: InsertNodePayload) => void;
+  onTrashNode?: (node: BinderNode) => void;
+  onApplyFrontPreset?: (presetId: 'classic-literary' | 'compact-novel' | 'nonfiction') => void;
   onChangeRole?: (node: BinderNode, role: SectionRole) => void;
+  onChangePageStart?: (node: BinderNode, pageStart: PageStartRule) => void;
   onReorderBinder?: (nextBinder: BinderNode[]) => void;
+  onReorderZones?: (nextZones: {
+    frontMatter: BinderNode[];
+    binder: BinderNode[];
+    backMatter: BinderNode[];
+  }) => void;
   onDropFiles?: (payload: DropImportPayload) => void;
 }
 
@@ -52,22 +87,81 @@ function computeDropPos(rect: DOMRect, clientY: number, isFolder: boolean): Drop
 
 export function StructureSidebar({
   projectId,
+  project,
   embedded = false,
+  frontMatter: frontMatterProp,
   binder,
+  backMatter: backMatterProp,
   activeNodeId,
   totalWords,
   activeTemplate,
   onSelectNode,
   onInsertAfter,
   onInsertInside,
+  onCreateZoneNode,
+  onInsertItem,
+  onTrashNode,
+  onApplyFrontPreset,
   onChangeRole,
+  onChangePageStart,
   onReorderBinder,
+  onReorderZones,
   onDropFiles,
 }: StructureSidebarProps) {
+  const { t } = useI18n();
+  const frontMatter = frontMatterProp ?? project?.frontMatter ?? [];
+  const backMatter = backMatterProp ?? project?.backMatter ?? [];
   const storageKey = `trithemius-sidebar-collapsed-${projectId || 'default'}`;
+  const zonesStorageKey = `trithemius-sidebar-zones-${projectId || 'default'}`;
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<{ nodeId: string | null; position: DropPosition } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    nodeId: string | null;
+    zone?: BookZone;
+    position: DropPosition;
+  } | null>(null);
+
+  const [addMenu, setAddMenu] = useState<{
+    anchorRect: { x: number; y: number };
+    zone: BookZone;
+    afterNodeId?: string | null;
+    parentId?: string | null;
+  } | null>(null);
+
+  const [ctxMenu, setCtxMenu] = useState<{
+    anchorRect: { x: number; y: number };
+    node: BinderNode;
+    zone: BookZone;
+  } | null>(null);
+
+  const existingFrontKinds = useMemo(() => collectPresentSpecialKinds(frontMatter), [frontMatter]);
+  const existingBackKinds = useMemo(() => collectPresentSpecialKinds(backMatter), [backMatter]);
+
+  const [collapsedZones, setCollapsedZones] = useState<Record<BookZone, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(zonesStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<Record<BookZone, boolean>>;
+        return {
+          front: Boolean(parsed.front),
+          body: Boolean(parsed.body),
+          back: Boolean(parsed.back),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { front: false, body: false, back: false };
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(zonesStorageKey, JSON.stringify(collapsedZones));
+    } catch {
+      // ignore
+    }
+  }, [zonesStorageKey, collapsedZones]);
+
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem(storageKey);
@@ -89,7 +183,6 @@ export function StructureSidebar({
     }
   }, [storageKey, collapsedIds]);
 
-  // Reload stored state when switching projects
   useEffect(() => {
     try {
       const raw = localStorage.getItem(storageKey);
@@ -104,23 +197,28 @@ export function StructureSidebar({
     }
   }, [storageKey]);
 
-  // Auto-expand collapsed ancestors only when activeNodeId changes (so manual collapse stays intact)
+  // Auto-expand collapsed ancestors only when activeNodeId changes
   useEffect(() => {
     if (!activeNodeId) return;
-    const ancestors = findAncestorIds(binder, activeNodeId);
-    if (!ancestors || ancestors.length === 0) return;
-    setCollapsedIds((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      for (const id of ancestors) {
-        if (next.delete(id)) changed = true;
-      }
-      return changed ? next : prev;
-    });
+    const allRoots = [...frontMatter, ...binder, ...backMatter];
+    const ancestors = findAncestorIds(allRoots, activeNodeId);
+    if (ancestors && ancestors.length > 0) {
+      setCollapsedIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of ancestors) {
+          if (next.delete(id)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNodeId]);
 
-  const parentIds = useMemo(() => collectParentIds(binder), [binder]);
+  const parentIds = useMemo(
+    () => [...collectParentIds(frontMatter), ...collectParentIds(binder), ...collectParentIds(backMatter)],
+    [frontMatter, binder, backMatter]
+  );
 
   const toggleCollapse = useCallback((nodeId: string) => {
     setCollapsedIds((prev) => {
@@ -164,11 +262,12 @@ export function StructureSidebar({
 
       if (nodeEl?.dataset.sidebarNodeId) {
         const nodeId = nodeEl.dataset.sidebarNodeId;
+        const zone = (nodeEl.dataset.sidebarZone as BookZone | undefined) ?? 'body';
         const isFolder = nodeEl.dataset.sidebarNodeType === 'folder';
         const pos = computeDropPos(nodeEl.getBoundingClientRect(), y, isFolder);
 
         if (detail.phase === 'over') {
-          setDropTarget({ nodeId, position: pos });
+          setDropTarget({ nodeId, zone, position: pos });
         } else if (detail.phase === 'drop') {
           setDropTarget(null);
           if (detail.paths && detail.paths.length > 0) {
@@ -187,7 +286,7 @@ export function StructureSidebar({
 
       if (rootEl) {
         if (detail.phase === 'over') {
-          setDropTarget({ nodeId: null, position: 'inside' });
+          setDropTarget({ nodeId: null, zone: 'body', position: 'inside' });
         } else if (detail.phase === 'drop') {
           setDropTarget(null);
           if (detail.paths && detail.paths.length > 0) {
@@ -208,25 +307,81 @@ export function StructureSidebar({
     return () => window.removeEventListener('trithemius-native-drag', handler);
   }, [onDropFiles, expandNode]);
 
-  const renderNodes = (nodes: BinderNode[], depth = 0): React.ReactNode =>
+  const dispatchInsert = (payload: InsertNodePayload) => {
+    setCollapsedZones((prev) => ({ ...prev, [payload.zone]: false }));
+    if (onInsertItem) {
+      onInsertItem(payload);
+      return;
+    }
+    if (payload.afterNodeId && payload.type === 'doc' && !payload.specialKind) {
+      onInsertAfter(payload.afterNodeId);
+    } else if (payload.zone !== 'body' && onCreateZoneNode) {
+      onCreateZoneNode(
+        payload.zone,
+        payload.specialKind ?? 'custom',
+        payload.title,
+        payload.pageStart ?? 'next'
+      );
+    } else {
+      onInsertInside(payload.parentId ?? null, payload.type);
+    }
+  };
+
+  const openAddMenuNextTo = (
+    el: HTMLElement,
+    zone: BookZone,
+    opts?: { afterNodeId?: string | null; parentId?: string | null }
+  ) => {
+    const r = el.getBoundingClientRect();
+    setCtxMenu(null);
+    setAddMenu({
+      anchorRect: { x: r.right + 4, y: r.top },
+      zone,
+      afterNodeId: opts?.afterNodeId ?? null,
+      parentId: opts?.parentId ?? null,
+    });
+  };
+
+  const performTreeDrop = (dragId: string, targetZone: BookZone, targetNodeId: string | null, pos: DropPosition) => {
+    if (project && onReorderZones) {
+      const nextZones = moveNodeAcrossZones(project, dragId, targetZone, targetNodeId, pos);
+      if (nextZones) onReorderZones(nextZones);
+      return;
+    }
+    if (targetZone === 'body' && onReorderBinder) {
+      const next = moveNodeInTree(binder, dragId, targetNodeId, pos);
+      if (next !== binder) onReorderBinder(next);
+    }
+  };
+
+  const confirmAndDelete = (node: BinderNode) => {
+    if (!onTrashNode) return;
+    if (!confirm(`Move "${node.title}" to Trash?`)) return;
+    onTrashNode(node);
+  };
+
+  const renderNodes = (nodes: BinderNode[], zone: BookZone, depth = 0): React.ReactNode =>
     nodes.map((node) => {
       const isActive = node.id === activeNodeId;
       const isFolder = node.type === 'folder';
       const hasChildren = Boolean(node.children && node.children.length > 0);
       const isCollapsed = hasChildren && collapsedIds.has(node.id);
       const effectiveRole = resolveClientRole(node, depth, activeTemplate);
-      const isContinuation = effectiveRole === 'continuation';
-      const isExplicit = Boolean(node.compileRole && node.compileRole !== 'auto');
+      const isContinuation = zone === 'body' && effectiveRole === 'continuation';
+      const isExplicitRole = Boolean(node.compileRole && node.compileRole !== 'auto');
+      const kindMeta = zone !== 'body' ? getSpecialKindMeta(node.specialKind) : undefined;
       const dropPos = dropTarget?.nodeId === node.id ? dropTarget.position : null;
+      const canReorder = Boolean(onReorderZones || (zone === 'body' && onReorderBinder));
 
       return (
         <div key={node.id}>
           <div
             data-sidebar-node-id={node.id}
             data-sidebar-node-type={node.type}
-            draggable={Boolean(onReorderBinder)}
+            data-sidebar-zone={zone}
+            draggable={canReorder}
             onDragStart={(e) => {
-              if (!onReorderBinder) return;
+              if (!canReorder) return;
               e.dataTransfer.setData('application/x-trithemius-node', node.id);
               e.dataTransfer.effectAllowed = 'move';
               setDraggingId(node.id);
@@ -238,19 +393,18 @@ export function StructureSidebar({
             onDragOver={(e) => {
               const external = hasExternalFiles(e.dataTransfer);
               if (!draggingId && !external) return;
-              if (draggingId && (draggingId === node.id || isDescendant(binder, draggingId, node.id))) {
+              const allNodes = zone === 'front' ? frontMatter : zone === 'back' ? backMatter : binder;
+              if (draggingId && (draggingId === node.id || isDescendant(allNodes, draggingId, node.id))) {
                 return;
               }
               e.preventDefault();
               e.stopPropagation();
               e.dataTransfer.dropEffect = draggingId ? 'move' : 'copy';
               const pos = computeDropPos(e.currentTarget.getBoundingClientRect(), e.clientY, isFolder);
-              setDropTarget({ nodeId: node.id, position: pos });
+              setDropTarget({ nodeId: node.id, zone, position: pos });
             }}
             onDragLeave={() => {
-              if (dropTarget?.nodeId === node.id) {
-                setDropTarget(null);
-              }
+              if (dropTarget?.nodeId === node.id) setDropTarget(null);
             }}
             onDrop={(e) => {
               const dragId = e.dataTransfer.getData('application/x-trithemius-node') || draggingId;
@@ -262,10 +416,9 @@ export function StructureSidebar({
               setDraggingId(null);
               setDropTarget(null);
 
-              if (dragId && onReorderBinder) {
+              if (dragId) {
                 if (pos === 'inside') expandNode(node.id);
-                const next = moveNodeInTree(binder, dragId, node.id, pos);
-                if (next !== binder) onReorderBinder(next);
+                performTreeDrop(dragId, zone, node.id, pos);
                 return;
               }
 
@@ -282,9 +435,21 @@ export function StructureSidebar({
                 }
               }
             }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setAddMenu(null);
+              setCtxMenu({
+                anchorRect: { x: e.clientX, y: e.clientY },
+                node,
+                zone,
+              });
+            }}
             className={`sidebar-node ${isActive ? 'active' : ''} ${isFolder ? 'is-folder' : ''} ${
               isContinuation ? 'is-continuation' : ''
-            } ${draggingId === node.id ? 'is-dragging' : ''} ${dropPos ? `drop-${dropPos}` : ''}`}
+            } ${!node.includeInCompile ? 'is-excluded' : ''} ${draggingId === node.id ? 'is-dragging' : ''} ${
+              dropPos ? `drop-${dropPos}` : ''
+            }`}
             style={{ paddingLeft: 8 + depth * 14 }}
             onClick={() => onSelectNode(node)}
           >
@@ -317,10 +482,25 @@ export function StructureSidebar({
             </span>
 
             <span className="sidebar-node-right" onClick={(e) => e.stopPropagation()}>
-              {onChangeRole && (
+              {zone !== 'body' && kindMeta && (
+                <span className="sidebar-kind-pill" title={kindMeta.label}>
+                  {kindMeta.shortBadge}
+                </span>
+              )}
+
+              {onChangePageStart && (zone !== 'body' || effectiveRole === 'chapter' || effectiveRole === 'part') && (
+                <PageStartPillSelect
+                  value={node.pageStart}
+                  pageBreakBefore={node.pageBreakBefore}
+                  titlePrefix={node.title}
+                  onChange={(ps) => onChangePageStart(node, ps)}
+                />
+              )}
+
+              {zone === 'body' && onChangeRole && (
                 <span
-                  className={`sidebar-role-badge role-${effectiveRole} ${isExplicit ? 'is-explicit' : 'is-auto'}`}
-                  title={`Compile role: ${roleLabelText(effectiveRole)}${isExplicit ? '' : ' (Auto)'} — click to change`}
+                  className={`sidebar-role-badge role-${effectiveRole} ${isExplicitRole ? 'is-explicit' : 'is-auto'}`}
+                  title={`Compile role: ${roleLabelText(effectiveRole)}${isExplicitRole ? '' : ' (Auto)'} — click to change`}
                 >
                   <span>{roleBadgeText(effectiveRole)}</span>
                   <select
@@ -343,37 +523,104 @@ export function StructureSidebar({
                   <button
                     type="button"
                     className="sidebar-action-btn"
-                    title="Add section inside this folder"
-                    onClick={() => {
+                    title="Add item inside folder"
+                    onClick={(e) => {
                       expandNode(node.id);
-                      onInsertInside(node.id, 'doc');
+                      openAddMenuNextTo(e.currentTarget, zone, { parentId: node.id });
                     }}
                   >
-                    <FilePlus2 size={12} />
+                    <FolderPlus size={12} />
                   </button>
                 )}
                 <button
                   type="button"
                   className="sidebar-action-btn"
-                  title="Insert new section right after this item"
-                  onClick={() => onInsertAfter(node.id)}
+                  title="Add section or page after this item"
+                  onClick={(e) => openAddMenuNextTo(e.currentTarget, zone, { afterNodeId: node.id })}
                 >
                   <Plus size={12} />
                 </button>
+                {onTrashNode && (
+                  <button
+                    type="button"
+                    className="sidebar-action-btn danger"
+                    title={`Delete "${node.title}" (Move to Trash)`}
+                    onClick={() => confirmAndDelete(node)}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                )}
               </span>
             </span>
           </div>
-          {hasChildren && !isCollapsed && renderNodes(node.children!, depth + 1)}
+          {hasChildren && !isCollapsed && renderNodes(node.children!, zone, depth + 1)}
         </div>
       );
     });
+
+  const renderZoneHeader = (zone: BookZone, title: string, count: number) => {
+    const isCollapsed = collapsedZones[zone];
+    const badgeSummary = getZoneBadgeSummary(zone, project, activeTemplate, t);
+    const isZoneDropOver = dropTarget?.nodeId === null && dropTarget?.zone === zone;
+
+    return (
+      <div
+        className={`book-zone-header zone-${zone} ${isZoneDropOver ? 'drop-inside' : ''}`}
+        onClick={() => setCollapsedZones((prev) => ({ ...prev, [zone]: !prev[zone] }))}
+        onDragOver={(e) => {
+          if (!draggingId || !onReorderZones) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          setDropTarget({ nodeId: null, zone, position: 'after' });
+        }}
+        onDragLeave={() => {
+          if (dropTarget?.nodeId === null && dropTarget?.zone === zone) setDropTarget(null);
+        }}
+        onDrop={(e) => {
+          const dragId = e.dataTransfer.getData('application/x-trithemius-node') || draggingId;
+          if (!dragId || !onReorderZones) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setDraggingId(null);
+          setDropTarget(null);
+          setCollapsedZones((prev) => ({ ...prev, [zone]: false }));
+          performTreeDrop(dragId, zone, null, 'after');
+        }}
+      >
+        <div className="book-zone-title-row">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            <span className="book-zone-name">{title}</span>
+            <span className="book-zone-count">{count}</span>
+          </span>
+
+          <div
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="sidebar-action-btn"
+              title={`Add to ${title}`}
+              onClick={(e) => openAddMenuNextTo(e.currentTarget, zone)}
+            >
+              <Plus size={12} />
+            </button>
+          </div>
+        </div>
+        <div className="book-zone-sub" title={badgeSummary}>
+          {badgeSummary}
+        </div>
+      </div>
+    );
+  };
 
   const content = (
     <>
       <div className="sidebar-header">
         <div>
-          <div className="sidebar-heading">Structure</div>
-          <div className="sidebar-sub">{totalWords.toLocaleString()} words total</div>
+          <div className="sidebar-heading">{t('book.structureTitle')}</div>
+          <div className="sidebar-sub">{totalWords.toLocaleString()} {t('book.wordsTotal')}</div>
         </div>
         <div style={{ display: 'flex', gap: 2 }}>
           {parentIds.length > 0 && (
@@ -396,43 +643,64 @@ export function StructureSidebar({
               </button>
             </>
           )}
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            title="Add new folder at end"
-            onClick={() => onInsertInside(null, 'folder')}
-          >
-            <FolderPlus size={14} />
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            title="Add new section at end"
-            onClick={() => onInsertInside(null, 'doc')}
-          >
-            <FilePlus2 size={14} />
-          </button>
         </div>
       </div>
 
       <div className="sidebar-tree" data-sidebar-root-drop="true">
-        {binder.length === 0 ? (
-          <div style={{ padding: 16, fontSize: 12.5, color: 'var(--ink-muted)' }}>
-            No sections yet. Click + above or drop files from Finder here.
+        {renderZoneHeader('front', t('book.frontMatter'), frontMatter.length)}
+        {!collapsedZones.front && (
+          <div className="book-zone-body">
+            {frontMatter.length === 0 ? (
+              <div className="book-zone-empty">
+                <div>{t('book.frontEmpty')}</div>
+                {onApplyFrontPreset && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ marginTop: 6, width: '100%', justifyContent: 'center' }}
+                    onClick={() => onApplyFrontPreset('classic-literary')}
+                  >
+                    <BookOpen size={12} /> {t('book.addClassicFront')}
+                  </button>
+                )}
+              </div>
+            ) : (
+              renderNodes(frontMatter, 'front')
+            )}
           </div>
-        ) : (
-          renderNodes(binder)
+        )}
+
+        {renderZoneHeader('body', t('book.manuscript'), binder.length)}
+        {!collapsedZones.body && (
+          <div className="book-zone-body">
+            {binder.length === 0 ? (
+              <div className="book-zone-empty">{t('book.bodyEmpty')}</div>
+            ) : (
+              renderNodes(binder, 'body')
+            )}
+          </div>
+        )}
+
+        {renderZoneHeader('back', t('book.backMatter'), backMatter.length)}
+        {!collapsedZones.back && (
+          <div className="book-zone-body">
+            {backMatter.length === 0 ? (
+              <div className="book-zone-empty">{t('book.backEmpty')}</div>
+            ) : (
+              renderNodes(backMatter, 'back')
+            )}
+          </div>
         )}
 
         <div
           data-sidebar-root-drop="true"
-          className={`sidebar-root-drop ${dropTarget?.nodeId === null ? 'is-over' : ''}`}
+          className={`sidebar-root-drop ${dropTarget?.nodeId === null && dropTarget?.zone === 'body' ? 'is-over' : ''}`}
           onDragOver={(e) => {
             const external = hasExternalFiles(e.dataTransfer);
             if (!draggingId && !external) return;
             e.preventDefault();
             e.dataTransfer.dropEffect = draggingId ? 'move' : 'copy';
-            setDropTarget({ nodeId: null, position: 'inside' });
+            setDropTarget({ nodeId: null, zone: 'body', position: 'inside' });
           }}
           onDragLeave={() => {
             if (dropTarget?.nodeId === null) setDropTarget(null);
@@ -444,9 +712,8 @@ export function StructureSidebar({
             e.preventDefault();
             setDraggingId(null);
             setDropTarget(null);
-            if (dragId && onReorderBinder) {
-              const next = moveNodeInTree(binder, dragId, null, 'after');
-              if (next !== binder) onReorderBinder(next);
+            if (dragId) {
+              performTreeDrop(dragId, 'body', null, 'after');
               return;
             }
             if (external && onDropFiles) {
@@ -455,9 +722,50 @@ export function StructureSidebar({
             }
           }}
         >
-          <Upload size={12} /> Drop files or drag items here (root end)
+          <Upload size={12} /> {t('book.dropFilesBody')}
         </div>
       </div>
+
+      {addMenu && (
+        <AddSectionPopover
+          anchorRect={addMenu.anchorRect}
+          zone={addMenu.zone}
+          existingFrontKinds={existingFrontKinds}
+          existingBackKinds={existingBackKinds}
+          afterNodeId={addMenu.afterNodeId}
+          parentId={addMenu.parentId}
+          onInsert={dispatchInsert}
+          onApplyClassicFront={
+            onApplyFrontPreset ? () => onApplyFrontPreset('classic-literary') : undefined
+          }
+          onClose={() => setAddMenu(null)}
+        />
+      )}
+
+      {ctxMenu && (
+        <NodeContextMenu
+          anchorRect={ctxMenu.anchorRect}
+          node={ctxMenu.node}
+          zone={ctxMenu.zone}
+          onAddAfter={() => {
+            setAddMenu({
+              anchorRect: ctxMenu.anchorRect,
+              zone: ctxMenu.zone,
+              afterNodeId: ctxMenu.node.id,
+            });
+          }}
+          onMoveToZone={
+            project && onReorderZones
+              ? (targetZone) => {
+                  const nextZones = moveNodeAcrossZones(project, ctxMenu.node.id, targetZone, null, 'after');
+                  if (nextZones) onReorderZones(nextZones);
+                }
+              : undefined
+          }
+          onDelete={onTrashNode ? () => confirmAndDelete(ctxMenu.node) : undefined}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </>
   );
 

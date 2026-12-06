@@ -24,6 +24,7 @@ export function hasExternalFiles(dt: DataTransfer | null): boolean {
   if (
     types.includes('application/x-trithemius-node') ||
     types.includes('application/x-trithemius-block') ||
+    types.includes('application/x-trithemius-entity') ||
     types.includes('application/x-trithemius-panel')
   ) {
     return false;
@@ -34,6 +35,11 @@ export function hasExternalFiles(dt: DataTransfer | null): boolean {
 export function isBlockDrag(dt: DataTransfer | null): boolean {
   if (!dt) return false;
   return Array.from(dt.types ?? []).includes('application/x-trithemius-block');
+}
+
+export function isEntityDrag(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  return Array.from(dt.types ?? []).includes('application/x-trithemius-entity');
 }
 
 export function isPanelDrag(dt: DataTransfer | null): boolean {

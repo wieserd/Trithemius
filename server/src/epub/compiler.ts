@@ -9,16 +9,22 @@ import {
   DocumentData,
   Entity,
   ProjectMeta,
+  SpecialPageKind,
   TemplateDetail,
 } from '../types.js';
-import { buildResolveContext } from '../storage/projectStore.js';
+import { buildResolveContext, getBookAssetPath } from '../storage/projectStore.js';
 import { tipTapToHtml } from '../convert/tiptapHtml.js';
 import { resolveBinary } from '../latex/compiler.js';
 import {
+  findSpecialNodeInZones,
+  hasExplicitFrontMatter,
+  projectNeedsToc,
+  resolveBookTitle,
   resolveContinuationSeparator,
   resolveNodeRole,
   stripHeadingsFromTipTap,
 } from '../latex/sectionRoles.js';
+import { buildBookPrintCss, buildTitleAndCopyrightHtml } from '../print/htmlPrintEngine.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -30,51 +36,10 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function buildEpubCss(template: TemplateDetail): string {
-  const { typography } = template;
-  const fontStack = typography.bodyFont
-    ? `"${typography.bodyFont.replace(/"/g, '')}", Georgia, serif`
-    : 'Georgia, serif';
-
-  return `
-body {
-  font-family: ${fontStack};
-  font-size: ${typography.fontSizePt || 11}pt;
-  line-height: ${typography.lineSpacing || 1.35};
-  text-align: ${typography.textAlign};
-  margin: 0 auto;
-}
-p {
-  margin-top: 0;
-  margin-bottom: ${typography.paragraphSpacingEm ?? 0}em;
-  text-indent: ${typography.firstLineIndentEm ?? 1.2}em;
-}
-h1 + p, h2 + p, h3 + p, blockquote + p {
-  text-indent: 0;
-}
-h1, h2, h3 {
-  font-family: "${(typography.headingFont || typography.bodyFont || 'Georgia').replace(/"/g, '')}", Georgia, serif;
-  page-break-after: avoid;
-}
-blockquote {
-  margin: 1em 1.5em;
-  font-style: italic;
-}
-.scene-break {
-  text-align: center;
-  margin: 1.4em 0;
-  text-indent: 0;
-  letter-spacing: 0.2em;
-}
-.scene-gap {
-  height: 1.2em;
-}
-.page-break {
-  page-break-before: always;
-  break-before: page;
-}
-${template.epub.customCss || ''}
-`.trim();
+function buildEpubCss(template: TemplateDetail, project: ProjectMeta): string {
+  const base = buildBookPrintCss(template, project, true);
+  const customHtmlCss = template.customHtml?.css?.trim() ?? '';
+  return `${base}\n${customHtmlCss}`.trim();
 }
 
 export async function compileProjectToEpub(
@@ -83,15 +48,108 @@ export async function compileProjectToEpub(
   entities: Entity[],
   blocks: ContentBlock[],
   template: TemplateDetail,
-  options: { includeToc?: boolean; date?: string } = {}
+  options: { includeToc?: boolean; includeCastList?: boolean; includeGlossary?: boolean; date?: string } = {}
 ): Promise<{ epubBuffer: Buffer }> {
   const ctx = buildResolveContext(entities, blocks);
+  const dateText = options.date ?? new Date().toISOString().slice(0, 10);
+  const bookTitle = resolveBookTitle(project);
+  const wantsToc = projectNeedsToc(project, options.includeToc);
+  const titleImg = project.settings.bookMeta?.titleImageFile;
+  const { titlePageHtml, copyrightPageHtml } = buildTitleAndCopyrightHtml(
+    project,
+    template,
+    dateText,
+    titleImg ? titleImg : undefined
+  );
   const parts: string[] = [];
   let hasEmittedContent = false;
+
+  const selectForSection = (list: Entity[]): Entity[] => {
+    const flagged = list.filter((e) => e.includeInCastList);
+    return flagged.length > 0 ? flagged : list;
+  };
+
+  const renderEntitySectionHtml = (title: string, cls: string, list: Entity[]): string => {
+    const items = list
+      .map((ent) => {
+        const aka = [
+          ...(ent.variants ?? []).map((v) => v.value.trim()).filter(Boolean),
+          ...(ent.aliases ?? []).map((a) => a.trim()).filter(Boolean),
+        ].filter((v) => v.toLowerCase() !== ent.name.toLowerCase());
+        const meta = [ent.kind !== 'character' ? ent.kind : '', aka.length > 0 ? `also: ${aka.join(', ')}` : '']
+          .filter(Boolean)
+          .join(' · ');
+        const desc = ent.shortDescription || ent.notes || '';
+        const attrs = (ent.attributes ?? [])
+          .filter((a) => a.key.trim() && a.value.trim())
+          .map((a) => `<em>${escapeHtml(a.key)}:</em> ${escapeHtml(a.value)}`)
+          .join('; ');
+        const details = [meta ? `<em>(${escapeHtml(meta)})</em>` : '', desc ? escapeHtml(desc) : '', attrs]
+          .filter(Boolean)
+          .join(' — ');
+        return `<dt>${escapeHtml(ent.name)}</dt>${details ? `<dd>${details}</dd>` : ''}`;
+      })
+      .join('\n');
+    return `<section class="${cls}"><h1 class="unnumbered">${escapeHtml(title)}</h1><dl>${items}</dl></section>`;
+  };
+
+  const renderSpecialEpubNode = (node: BinderNode, isFront: boolean): string => {
+    const kind: SpecialPageKind = node.specialKind ?? (isFront ? 'custom' : 'afterword');
+    if (kind === 'blank-page' || kind === 'index') return '';
+    const docData = docs.get(node.id);
+    const bodyHtml = docData ? tipTapToHtml(docData.doc, ctx).trim() : '';
+
+    switch (kind) {
+      case 'title-page':
+        return titlePageHtml;
+      case 'half-title':
+        return `<section class="book-half-title">${bodyHtml || `<h1>${escapeHtml(bookTitle)}</h1>`}</section>`;
+      case 'minor-title':
+        return `<section class="book-minor-title">${bodyHtml || `<h1>${escapeHtml(bookTitle)}</h1>`}</section>`;
+      case 'synopsis':
+        return bodyHtml ? `<section class="book-synopsis">${bodyHtml}</section>` : '';
+      case 'copyright':
+        return bodyHtml
+          ? `<section class="book-copyright-page">${bodyHtml}</section>`
+          : copyrightPageHtml || `<section class="book-copyright-page"><p>Copyright © ${dateText.slice(0, 4)} ${escapeHtml(project.author || 'Anonymous')}</p></section>`;
+      case 'dedication':
+        return bodyHtml ? `<section class="book-dedication">${bodyHtml}</section>` : '';
+      case 'epigraph':
+        return bodyHtml ? `<section class="book-epigraph">${bodyHtml}</section>` : '';
+      case 'toc':
+        return '';
+      case 'cast-list': {
+        const chars = selectForSection(entities.filter((e) => e.kind === 'character'));
+        return chars.length > 0 ? renderEntitySectionHtml(node.title || 'Cast of Characters', 'cast-list', chars) : '';
+      }
+      case 'glossary': {
+        const nonChars = selectForSection(entities.filter((e) => e.kind !== 'character')).sort((a, b) =>
+          a.name.localeCompare(b.name)
+        );
+        return nonChars.length > 0 ? renderEntitySectionHtml(node.title || 'Glossary', 'glossary', nonChars) : '';
+      }
+      default:
+        return `<section><h1 class="unnumbered">${escapeHtml(node.title)}</h1>${bodyHtml}</section>`;
+    }
+  };
+
+  if (hasExplicitFrontMatter(project)) {
+    for (const node of project.frontMatter ?? []) {
+      if (!node.includeInCompile) continue;
+      if (node.type === 'doc') {
+        const html = renderSpecialEpubNode(node, true);
+        if (html) parts.push(html);
+      }
+    }
+  } else {
+    parts.push(titlePageHtml);
+    if (copyrightPageHtml) parts.push(copyrightPageHtml);
+  }
 
   const walk = (nodes: BinderNode[], depth: number) => {
     for (const node of nodes) {
       if (!node.includeInCompile) continue;
+      if (node.specialKind === 'blank-page') continue;
 
       const role = resolveNodeRole(node, depth, template);
       if (node.pageBreakBefore && hasEmittedContent) {
@@ -154,11 +212,38 @@ export async function compileProjectToEpub(
 
   walk(project.binder, 0);
 
+  for (const node of project.backMatter ?? []) {
+    if (!node.includeInCompile) continue;
+    if (node.type === 'doc') {
+      const html = renderSpecialEpubNode(node, false);
+      if (html) parts.push(html);
+    }
+  }
+
+  const explicitCast = findSpecialNodeInZones(project, 'cast-list');
+  const explicitGlossary = findSpecialNodeInZones(project, 'glossary');
+
+  if (options.includeCastList && !explicitCast) {
+    const chars = selectForSection(entities.filter((e) => e.kind === 'character'));
+    if (chars.length > 0) {
+      parts.push(`<div class="page-break"></div>${renderEntitySectionHtml('Cast of Characters', 'cast-list', chars)}`);
+    }
+  }
+
+  if (options.includeGlossary && !explicitGlossary) {
+    const nonChars = selectForSection(entities.filter((e) => e.kind !== 'character')).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    if (nonChars.length > 0) {
+      parts.push(`<div class="page-break"></div>${renderEntitySectionHtml('Glossary', 'glossary', nonChars)}`);
+    }
+  }
+
   const htmlDoc = `<!DOCTYPE html>
 <html lang="${escapeHtml(template.typography.language || 'en')}">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(project.title)}</title>
+  <title>${escapeHtml(bookTitle)}</title>
 </head>
 <body>
 ${parts.join('\n\n')}
@@ -171,8 +256,12 @@ ${parts.join('\n\n')}
     const cssPath = path.join(workDir, 'style.css');
     const outPath = path.join(workDir, 'book.epub');
 
+    if (titleImg) {
+      await fs.copyFile(getBookAssetPath(project.id, titleImg), path.join(workDir, path.basename(titleImg))).catch(() => {});
+    }
+
     await fs.writeFile(htmlPath, htmlDoc, 'utf-8');
-    await fs.writeFile(cssPath, buildEpubCss(template), 'utf-8');
+    await fs.writeFile(cssPath, buildEpubCss(template, project), 'utf-8');
 
     const pandoc = await resolveBinary('pandoc');
     const args = [
@@ -180,16 +269,17 @@ ${parts.join('\n\n')}
       'html',
       '-t',
       'epub3',
+      `--resource-path=${workDir}`,
       `--split-level=${template.epub.chapterSplitLevel === 2 ? 2 : 1}`,
       `--css=${cssPath}`,
       '--metadata',
-      `title=${project.title}`,
+      `title=${bookTitle}`,
       '--metadata',
       `author=${project.author || 'Anonymous'}`,
       '--metadata',
       `lang=${template.typography.language || 'en'}`,
       ...(options.date ? ['--metadata', `date=${options.date}`] : []),
-      ...(options.includeToc ? ['--toc', `--toc-depth=${template.chapters.tocDepth ?? 2}`] : []),
+      ...(wantsToc ? ['--toc', `--toc-depth=${template.chapters.tocDepth ?? 2}`] : []),
       '-o',
       outPath,
       htmlPath,

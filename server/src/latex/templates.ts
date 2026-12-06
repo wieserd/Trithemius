@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { PublishingTemplate, TemplateDetail, TemplateManifest } from '../types.js';
 import { atomicWriteJson, getGlobalTemplatesDir, getProjectDir } from '../storage/projectStore.js';
 import { generateMainTexFromTemplate, normalizePublishingTemplate } from './templateRenderer.js';
+import { BOOK_DESIGN_PRESETS } from './bookPresets.js';
 
 const STARTER_TEMPLATES: Array<Partial<PublishingTemplate> & { id: string; name: string }> = [
   {
@@ -172,6 +173,41 @@ const STARTER_TEMPLATES: Array<Partial<PublishingTemplate> & { id: string; name:
     epub: { chapterSplitLevel: 1, customCss: '' },
     advanced: { engine: 'xelatex', customLatexPreamble: '' },
   },
+  {
+    id: 'html-editorial-6x9',
+    name: 'HTML/CSS Editorial 6×9"',
+    description: 'Modern HTML & CSS Paged-Media design with styled cover page, tinted callouts & accent chapter rules.',
+    renderMode: 'html',
+    design: BOOK_DESIGN_PRESETS[1].design,
+    page: {
+      preset: '6x9in',
+      width: 152.4,
+      height: 228.6,
+      unit: 'mm',
+      twoSided: true,
+      margins: { inner: 19, outer: 15, top: 18, bottom: 20 },
+      bleed: 0,
+    },
+    typography: {
+      bodyFont: 'Georgia',
+      headingFont: 'Helvetica Neue',
+      fontSizePt: 11,
+      lineSpacing: 1.32,
+      textAlign: 'left',
+      firstLineIndentEm: 0,
+      paragraphSpacingEm: 0.55,
+      language: 'en',
+    },
+    chapters: { topLevelHeading: 'chapter', openOn: 'right', showNumbers: true, dropSpaceMm: 18 },
+    runningFurniture: {
+      headerLeft: '{{author}}',
+      headerRight: '{{title}}',
+      pageNumbers: 'bottom-outer',
+      suppressOnChapterPages: true,
+    },
+    epub: { chapterSplitLevel: 1, customCss: '' },
+    advanced: { engine: 'xelatex', customLatexPreamble: '' },
+  },
 ];
 
 function toDetail(tpl: PublishingTemplate, assets: string[] = []): TemplateDetail {
@@ -254,6 +290,7 @@ export async function listTemplates(projectId?: string): Promise<TemplateManifes
             id: tpl.id,
             name: tpl.name,
             description: tpl.description,
+            renderMode: tpl.renderMode,
             engine: tpl.engine,
             topLevelHeading: tpl.topLevelHeading,
             scope: tpl.scope,
@@ -454,4 +491,115 @@ export async function importTemplateZip(zipBuffer: Buffer, projectId?: string): 
   }
 
   return (await loadTemplate(saved.id, projectId)).detail;
+}
+
+export async function importHtmlDesignUpload(
+  buffer: Buffer,
+  originalName: string,
+  opts?: { templateId?: string; name?: string; projectId?: string }
+): Promise<TemplateDetail> {
+  const ext = path.extname(originalName).toLowerCase();
+  const baseName = path.basename(originalName, ext).trim() || 'Custom HTML Design';
+
+  let existing: TemplateDetail | null = null;
+  if (opts?.templateId) {
+    try {
+      existing = (await loadTemplate(opts.templateId, opts.projectId)).detail;
+    } catch {
+      existing = null;
+    }
+  }
+
+  if (ext === '.zip') {
+    const zip = new AdmZip(buffer);
+    const entries = zip.getEntries();
+    const fileEntries = entries.filter((e) => !e.isDirectory && !e.entryName.startsWith('__MACOSX/'));
+    if (fileEntries.length === 0) {
+      throw new Error('Uploaded ZIP archive is empty');
+    }
+
+    if (fileEntries.some((e) => e.entryName === 'template.json' || e.entryName.endsWith('/template.json'))) {
+      return importTemplateZip(buffer, opts?.projectId);
+    }
+
+    let prefix = '';
+    const firstSlash = fileEntries[0].entryName.indexOf('/');
+    if (firstSlash > 0) {
+      const candidate = fileEntries[0].entryName.slice(0, firstSlash + 1);
+      if (fileEntries.every((e) => e.entryName.startsWith(candidate))) {
+        prefix = candidate;
+      }
+    }
+
+    const htmlEntry = fileEntries.find((e) => /\.html?$/i.test(e.entryName));
+    const cssEntry = fileEntries.find((e) => /\.css$/i.test(e.entryName));
+    if (!htmlEntry && !cssEntry) {
+      throw new Error('Design ZIP must contain an .html or .css file (or template.json)');
+    }
+
+    const saved = await saveTemplate({
+      ...(existing ?? {}),
+      id: existing?.id,
+      name: opts?.name?.trim() || existing?.name || baseName,
+      renderMode: 'html',
+      customHtml: {
+        html: htmlEntry ? htmlEntry.getData().toString('utf-8') : existing?.customHtml?.html,
+        css: cssEntry ? cssEntry.getData().toString('utf-8') : existing?.customHtml?.css,
+      },
+      projectId: opts?.projectId,
+    });
+
+    const targetDir = opts?.projectId
+      ? path.join(getProjectDir(opts.projectId), 'templates', saved.id)
+      : path.join(getGlobalTemplatesDir(), saved.id);
+
+    for (const entry of fileEntries) {
+      const rel = entry.entryName.slice(prefix.length);
+      if (!rel || entry === htmlEntry || entry === cssEntry) continue;
+      const normalized = path.posix.normalize(rel);
+      if (normalized.startsWith('..') || path.isAbsolute(normalized)) {
+        throw new Error(`Unsafe path inside design ZIP: ${rel}`);
+      }
+      const dest = path.resolve(targetDir, normalized);
+      if (!dest.startsWith(path.resolve(targetDir) + path.sep)) {
+        throw new Error(`Path traversal rejected: ${rel}`);
+      }
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, entry.getData());
+    }
+
+    return (await loadTemplate(saved.id, opts?.projectId)).detail;
+  }
+
+  if (ext === '.css') {
+    const cssText = buffer.toString('utf-8');
+    return saveTemplate({
+      ...(existing ?? {}),
+      id: existing?.id,
+      name: opts?.name?.trim() || existing?.name || `${baseName} (CSS Theme)`,
+      renderMode: 'html',
+      customHtml: {
+        ...(existing?.customHtml ?? {}),
+        css: cssText,
+      },
+      projectId: opts?.projectId,
+    });
+  }
+
+  if (ext === '.html' || ext === '.htm') {
+    const htmlText = buffer.toString('utf-8');
+    return saveTemplate({
+      ...(existing ?? {}),
+      id: existing?.id,
+      name: opts?.name?.trim() || existing?.name || `${baseName} (HTML Theme)`,
+      renderMode: 'html',
+      customHtml: {
+        ...(existing?.customHtml ?? {}),
+        html: htmlText,
+      },
+      projectId: opts?.projectId,
+    });
+  }
+
+  throw new Error('Unsupported design file format. Upload a .html, .css, or .zip design package.');
 }

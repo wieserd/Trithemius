@@ -14,10 +14,12 @@ import {
   TemplateDetail,
 } from '../types.js';
 import { compileLatexToPdf, resolveBinary } from './compiler.js';
-import { resolveNodeRole } from './sectionRoles.js';
+import { projectNeedsIndex, projectNeedsToc, resolveNodeRole } from './sectionRoles.js';
 import { serializeProjectToLatex } from './serializer.js';
 import { generateMainTexFromTemplate, normalizePublishingTemplate } from './templateRenderer.js';
 import { loadTemplate } from './templates.js';
+import { getBookAssetPath } from '../storage/projectStore.js';
+import { compileHtmlToPdfNative, serializeProjectToPrintHtml } from '../print/htmlPrintEngine.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -158,6 +160,9 @@ export async function createPdfPreview(params: {
   scope: 'chapter' | 'full';
   activeNodeId?: string;
   includeToc?: boolean;
+  includeCastList?: boolean;
+  includeGlossary?: boolean;
+  includeIndex?: boolean;
   date?: string;
 }): Promise<PdfPreviewResult> {
   let detail: TemplateDetail;
@@ -190,25 +195,65 @@ export async function createPdfPreview(params: {
     };
   }
 
-  const scopedBinder =
-    params.scope === 'chapter' && params.activeNodeId
-      ? filterBinderForChapter(params.project.binder, params.activeNodeId, detail)
-      : params.project.binder;
-
-  const scopedProject: ProjectMeta = {
-    ...params.project,
-    binder: scopedBinder,
-  };
+  let scopedProject: ProjectMeta = params.project;
+  if (params.scope === 'chapter' && params.activeNodeId) {
+    const inFront = (params.project.frontMatter ?? []).find(
+      (n) => n.id === params.activeNodeId || containsNodeInList(n.children, params.activeNodeId!)
+    );
+    const inBack = (params.project.backMatter ?? []).find(
+      (n) => n.id === params.activeNodeId || containsNodeInList(n.children, params.activeNodeId!)
+    );
+    if (inFront) {
+      scopedProject = { ...params.project, frontMatter: [inFront], binder: [], backMatter: [] };
+    } else if (inBack) {
+      scopedProject = { ...params.project, frontMatter: [], binder: [], backMatter: [inBack] };
+    } else {
+      const scopedBinder = filterBinderForChapter(params.project.binder, params.activeNodeId, detail);
+      scopedProject = { ...params.project, frontMatter: [], binder: scopedBinder, backMatter: [] };
+    }
+  }
 
   const includeToc = params.scope === 'full' && Boolean(params.includeToc);
-  const tex = serializeProjectToLatex(scopedProject, params.docs, params.entities, params.blocks, detail, {
-    includeToc,
-    date: params.date,
-  });
+  const includeCastList = params.scope === 'full' && Boolean(params.includeCastList);
+  const includeGlossary = params.scope === 'full' && Boolean(params.includeGlossary);
+  const includeIndex = params.scope === 'full' && Boolean(params.includeIndex);
 
-  const { pdfBuffer } = await compileLatexToPdf(tex, detail.engine, templateDir, {
-    passes: params.scope === 'chapter' && !includeToc ? 1 : 2,
-  });
+  const extraAssets: Array<{ fileName: string; sourcePath: string }> = [];
+  const titleImg = params.project.settings.bookMeta?.titleImageFile;
+  if (titleImg) {
+    extraAssets.push({
+      fileName: titleImg,
+      sourcePath: getBookAssetPath(params.project.id, titleImg),
+    });
+  }
+
+  let pdfBuffer: Buffer;
+  if (detail.renderMode === 'html') {
+    const html = serializeProjectToPrintHtml(scopedProject, params.docs, params.entities, params.blocks, detail, {
+      includeToc,
+      includeCastList,
+      includeGlossary,
+      date: params.date,
+    });
+    const compiled = await compileHtmlToPdfNative(html, detail, templateDir, extraAssets);
+    pdfBuffer = compiled.pdfBuffer;
+  } else {
+    const tex = serializeProjectToLatex(scopedProject, params.docs, params.entities, params.blocks, detail, {
+      includeToc,
+      includeCastList,
+      includeGlossary,
+      includeIndex,
+      date: params.date,
+    });
+
+    const needsMultiPass =
+      projectNeedsToc(scopedProject, includeToc) || projectNeedsIndex(scopedProject, params.entities, includeIndex);
+    const compiled = await compileLatexToPdf(tex, detail.engine, templateDir, {
+      passes: params.scope === 'chapter' && !needsMultiPass ? 1 : 2,
+      extraAssets,
+    });
+    pdfBuffer = compiled.pdfBuffer;
+  }
 
   await evictOldestIfNeeded();
 

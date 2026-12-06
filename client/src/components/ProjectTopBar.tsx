@@ -13,11 +13,13 @@ import {
   BookOpenCheck,
   Sparkles,
   Loader2,
+  Palette,
 } from 'lucide-react';
 import { api, compileWithProjectSettings, openDedicatedWindow } from '../api';
+import { useI18n } from '../i18n';
 import { ExportFormat } from '../types';
 
-type NavKey = 'write' | 'structure' | 'entities' | 'blocks' | 'export' | 'addons';
+type NavKey = 'write' | 'structure' | 'entities' | 'blocks' | 'design' | 'export' | 'addons';
 
 interface ProjectTopBarProps {
   projectId: string;
@@ -40,7 +42,7 @@ const FORMAT_LABELS: Record<ExportFormat, string> = {
   pdf: 'PDF (Paperback / Print)',
   epub: 'EPUB (.epub)',
   tex: 'LaTeX (.tex)',
-  scriv: 'Scrivener (.scriv.zip)',
+  scriv: 'Manuscript Package (.scriv.zip)',
 };
 
 export function ProjectTopBar({
@@ -50,6 +52,7 @@ export function ProjectTopBar({
   subBarLeft,
   rightExtra,
 }: ProjectTopBarProps) {
+  const { t } = useI18n();
   const [openMenu, setOpenMenu] = useState<'studio' | 'publish' | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [compileMsg, setCompileMsg] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -116,24 +119,24 @@ export function ProjectTopBar({
   const studioItems: MenuItem[] = [
     {
       key: 'structure',
-      label: 'Structure & Organizer',
-      description: 'Miller columns, outline & trash',
+      label: t('nav.structure'),
+      description: t('nav.structureDesc'),
       route: `/project/${projectId}/structure`,
       winName: 'structure',
       icon: <FolderTree size={15} />,
     },
     {
       key: 'entities',
-      label: 'Entities & Variables',
-      description: 'Live characters, places & terms',
+      label: t('nav.entities'),
+      description: t('nav.entitiesDesc'),
       route: `/project/${projectId}/entities`,
       winName: 'entities',
       icon: <Users size={15} />,
     },
     {
       key: 'blocks',
-      label: 'Reusable Blocks',
-      description: 'Define once, reference anywhere',
+      label: t('nav.blocks'),
+      description: t('nav.blocksDesc'),
       route: `/project/${projectId}/blocks`,
       winName: 'blocks',
       icon: <Blocks size={15} />,
@@ -141,14 +144,14 @@ export function ProjectTopBar({
   ];
 
   const studioActive = studioItems.some((i) => i.key === active);
-  const publishActive = active === 'export' || active === 'addons';
+  const publishActive = active === 'design' || active === 'export' || active === 'addons';
 
   return (
     <header className="topbar-wrap">
       <div className="topbar-row">
         <div className="topbar-left" ref={navRef}>
           <Link to="/" className="btn btn-ghost btn-sm" title="All Projects">
-            <ArrowLeft size={14} /> Projects
+            <ArrowLeft size={14} /> {t('nav.projects')}
           </Link>
 
           <button
@@ -162,7 +165,7 @@ export function ProjectTopBar({
               )
             }
           >
-            <PenLine size={13} /> Write
+            <PenLine size={13} /> {t('nav.write')}
           </button>
 
           {/* Studio Dropdown */}
@@ -173,7 +176,7 @@ export function ProjectTopBar({
               onClick={() => setOpenMenu((cur) => (cur === 'studio' ? null : 'studio'))}
             >
               <Layers size={13} />
-              Studio
+              {t('nav.studio')}
               <ChevronDown size={13} />
             </button>
 
@@ -207,7 +210,7 @@ export function ProjectTopBar({
               disabled={compiling}
             >
               {compiling ? <Loader2 size={13} /> : <BookOpenCheck size={13} />}
-              {compiling ? 'Compiling…' : 'Publish'}
+              {compiling ? 'Compiling…' : t('nav.publish')}
               <ChevronDown size={13} />
             </button>
 
@@ -222,12 +225,32 @@ export function ProjectTopBar({
                     <Sparkles size={15} />
                   </span>
                   <span className="nav-dropdown-text">
-                    <strong>Compile</strong>
+                    <strong>{t('nav.compile')}</strong>
                     <span>{compileSummary}</span>
                   </span>
                 </button>
 
                 <div style={{ height: 1, background: 'var(--border)', margin: '4px 6px' }} />
+
+                <button
+                  type="button"
+                  className={`nav-dropdown-item ${active === 'design' ? 'active' : ''}`}
+                  onClick={(e) =>
+                    navigateTarget(
+                      { key: 'design', route: `/project/${projectId}/design`, winName: 'design' },
+                      e.shiftKey
+                    )
+                  }
+                  title="Interactive Book Design Studio (typography, headings, quotes, colors & HTML/CSS)"
+                >
+                  <span className="nav-dropdown-icon">
+                    <Palette size={15} />
+                  </span>
+                  <span className="nav-dropdown-text">
+                    <strong>{t('nav.designStudio')}</strong>
+                    <span>{t('nav.designStudioDesc')}</span>
+                  </span>
+                </button>
 
                 <button
                   type="button"
@@ -238,14 +261,14 @@ export function ProjectTopBar({
                       e.shiftKey
                     )
                   }
-                  title="Configure format, PDF templates & import"
+                  title="Configure output format, page dimensions, metadata & import"
                 >
                   <span className="nav-dropdown-icon">
                     <SlidersHorizontal size={15} />
                   </span>
                   <span className="nav-dropdown-text">
-                    <strong>Export Settings</strong>
-                    <span>Format, templates (import/export) & files</span>
+                    <strong>{t('nav.exportSetup')}</strong>
+                    <span>{t('nav.exportSetupDesc')}</span>
                   </span>
                 </button>
 
@@ -263,8 +286,8 @@ export function ProjectTopBar({
                     <Puzzle size={15} />
                   </span>
                   <span className="nav-dropdown-text">
-                    <strong>Addons & Extensions</strong>
-                    <span>Run & reload drop-in plugins</span>
+                    <strong>{t('nav.addons')}</strong>
+                    <span>{t('nav.addonsDesc')}</span>
                   </span>
                 </button>
               </div>

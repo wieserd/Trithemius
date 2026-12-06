@@ -1,5 +1,6 @@
 import { parse as parseHtml, HTMLElement, Node as HtmlNode, NodeType as HtmlNodeType } from 'node-html-parser';
 import { ContentBlock, Entity, TipTapMark, TipTapNode } from '../types.js';
+import { resolveEntityLabel } from './entityHelpers.js';
 
 export interface ResolveContext {
   entities: Map<string, Entity>;
@@ -76,11 +77,13 @@ function convertInlineNodes(nodes: HtmlNode[], marks: TipTapMark[] = []): TipTap
 
     const entityId = el.getAttribute('data-entity-id');
     if (entityId) {
+      const variantId = el.getAttribute('data-variant-id');
       out.push({
         type: 'entityRef',
         attrs: {
           entityId,
           label: el.getAttribute('data-label') ?? el.text.trim(),
+          ...(variantId ? { variantId } : {}),
         },
       });
       continue;
@@ -322,7 +325,7 @@ export function tipTapToHtml(node: TipTapNode, ctx?: ResolveContext): string {
     case 'entityRef': {
       const entityId = String(node.attrs?.entityId ?? '');
       const entity = ctx?.entities.get(entityId);
-      const label = entity?.name ?? String(node.attrs?.label ?? '[Unknown Entity]');
+      const label = resolveEntityLabel(entity, node.attrs);
       return escapeHtml(label);
     }
     case 'blockRef': {
@@ -368,7 +371,7 @@ export function tipTapToPlainText(node: TipTapNode, ctx?: ResolveContext): strin
     case 'entityRef': {
       const entityId = String(node.attrs?.entityId ?? '');
       const entity = ctx?.entities.get(entityId);
-      return entity?.name ?? String(node.attrs?.label ?? '[Unknown Entity]');
+      return resolveEntityLabel(entity, node.attrs);
     }
     case 'blockRef': {
       const blockId = String(node.attrs?.blockId ?? '');
@@ -406,4 +409,65 @@ export function collectRefsInDoc(node: TipTapNode): { entityIds: string[]; block
   };
   walk(node);
   return { entityIds, blockIds };
+}
+
+export function extractEntitySnippets(doc: TipTapNode, ctx: ResolveContext): Map<string, string[]> {
+  const result = new Map<string, string[]>();
+
+  const pushSnippet = (entityId: string, blockText: string, needle: string) => {
+    const clean = blockText.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    let list = result.get(entityId);
+    if (!list) {
+      list = [];
+      result.set(entityId, list);
+    }
+    if (list.length >= 3) return;
+
+    let snippet = clean;
+    if (clean.length > 115) {
+      const idx = needle ? clean.toLowerCase().indexOf(needle.toLowerCase()) : -1;
+      const center = idx >= 0 ? idx : 0;
+      const start = Math.max(0, center - 45);
+      const end = Math.min(clean.length, start + 110);
+      snippet = `${start > 0 ? '…' : ''}${clean.slice(start, end).trim()}${end < clean.length ? '…' : ''}`;
+    }
+    if (!list.includes(snippet)) {
+      list.push(snippet);
+    }
+  };
+
+  const walkBlocks = (node: TipTapNode) => {
+    if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'listItem') {
+      const inlineRefs: Array<{ entityId: string; label: string }> = [];
+      const scanInline = (n: TipTapNode) => {
+        if (n.type === 'entityRef' && n.attrs?.entityId) {
+          const eid = String(n.attrs.entityId);
+          inlineRefs.push({
+            entityId: eid,
+            label: resolveEntityLabel(ctx.entities.get(eid), n.attrs),
+          });
+          return;
+        }
+        for (const c of n.content ?? []) {
+          if (node.type === 'listItem' && (c.type === 'bulletList' || c.type === 'orderedList')) continue;
+          scanInline(c);
+        }
+      };
+      scanInline(node);
+
+      if (inlineRefs.length > 0) {
+        const blockText = tipTapToPlainText(node, ctx);
+        for (const ref of inlineRefs) {
+          pushSnippet(ref.entityId, blockText, ref.label);
+        }
+      }
+    }
+    for (const child of node.content ?? []) {
+      walkBlocks(child);
+    }
+  };
+
+  walkBlocks(doc);
+  return result;
 }

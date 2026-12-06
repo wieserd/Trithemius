@@ -31,7 +31,7 @@ export async function compileLatexToPdf(
   texContent: string,
   engine: LatexEngine,
   templateDir?: string,
-  options?: { passes?: 1 | 2 }
+  options?: { passes?: 1 | 2; extraAssets?: Array<{ fileName: string; sourcePath: string }> }
 ): Promise<CompilePdfResult> {
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'trithemius-tex-'));
   try {
@@ -47,6 +47,12 @@ export async function compileLatexToPdf(
           await fs.copyFile(src, dest);
         }
       }
+    }
+
+    for (const asset of options?.extraAssets ?? []) {
+      const safeName = path.basename(asset.fileName);
+      if (!safeName) continue;
+      await fs.copyFile(asset.sourcePath, path.join(workDir, safeName)).catch(() => {});
     }
 
     const texFile = path.join(workDir, 'main.tex');
@@ -76,6 +82,22 @@ export async function compileLatexToPdf(
         throw new Error(
           `PDF typesetting failed (${engine} pass ${pass}):\n${errLines || e.message || 'Unknown LaTeX error'}`
         );
+      }
+
+      if (pass === 1 && totalPasses > 1) {
+        const idxPath = path.join(workDir, 'main.idx');
+        try {
+          await fs.access(idxPath);
+          const makeindex = await resolveBinary('makeindex');
+          const { stdout, stderr } = await execFileAsync(makeindex, ['main.idx'], {
+            cwd: workDir,
+            timeout: 20000,
+            maxBuffer: 2 * 1024 * 1024,
+          });
+          combinedLog += `--- makeindex ---\n${stdout}\n${stderr}\n`;
+        } catch {
+          // No index file or makeindex unavailable; proceed cleanly
+        }
       }
     }
 

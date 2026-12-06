@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
@@ -24,6 +24,7 @@ import { broadcastLocalSync } from '../hooks/useProjectSync';
 interface InlineBlockEditorProps {
   projectId: string;
   block: ContentBlock;
+  focusTarget?: 'title' | 'body';
   onSaved: () => void | Promise<void>;
   onCancel: () => void;
   onOpenWindow?: () => void;
@@ -32,6 +33,7 @@ interface InlineBlockEditorProps {
 export function InlineBlockEditor({
   projectId,
   block,
+  focusTarget = 'body',
   onSaved,
   onCancel,
   onOpenWindow,
@@ -40,6 +42,7 @@ export function InlineBlockEditor({
   const [folderDraft, setFolderDraft] = useState(block.folder ?? '');
   const [docDraft, setDocDraft] = useState<TipTapNode>(block.doc);
   const [saving, setSaving] = useState(false);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
 
   const editor = useEditor({
     extensions: [
@@ -72,6 +75,23 @@ export function InlineBlockEditor({
     }
   }, [saving, editor, docDraft, projectId, block.id, block.title, titleDraft, folderDraft, onSaved]);
 
+  // Focus title or body when inline editing begins
+  useEffect(() => {
+    if (focusTarget === 'title') {
+      const id = window.setTimeout(() => {
+        titleInputRef.current?.focus();
+        titleInputRef.current?.select();
+      }, 0);
+      return () => window.clearTimeout(id);
+    }
+    if (focusTarget === 'body' && editor) {
+      const id = window.setTimeout(() => {
+        editor.commands.focus('end');
+      }, 0);
+      return () => window.clearTimeout(id);
+    }
+  }, [focusTarget, editor]);
+
   // Support Cmd+S / Ctrl+S while editing inline block
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -96,10 +116,17 @@ export function InlineBlockEditor({
     >
       <div className="inline-block-header">
         <input
+          ref={titleInputRef}
           className="input"
           style={{ fontWeight: 600, fontSize: 13.5, padding: '4px 8px', flex: 1, minWidth: 140 }}
           value={titleDraft}
           onChange={(e) => setTitleDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              editor?.commands.focus('end');
+            }
+          }}
           placeholder="Block title"
         />
         <input

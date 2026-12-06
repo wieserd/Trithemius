@@ -1,7 +1,9 @@
 import {
   AddonLoadError,
   AddonManifest,
+  AppSettings,
   BinderNode,
+  BookZone,
   ContentBlock,
   ContinuationSeparator,
   DocumentData,
@@ -9,17 +11,22 @@ import {
   EntityKind,
   ExportFormat,
   ImportReport,
+  PageStartRule,
   PdfPreviewMeta,
   ProjectMeta,
   ProjectSummary,
   PublishingTemplate,
   SearchHit,
   SectionRole,
+  SpecialPageKind,
   TemplateDetail,
   TemplateManifest,
   TipTapNode,
+  UnlinkedMentionMatch,
   UsageStat,
 } from './types';
+import { resolveEntityLabel } from './utils/entityHelpers';
+import { resolveBookTitle } from './utils/bookStructure';
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -36,13 +43,32 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface SystemFontsResponse {
+  recommended: { serif: string[]; sans: string[]; mono: string[] };
+  system: string[];
+}
+
 export const api = {
+  getAppSettings: () => apiJson<{ settings: AppSettings }>('/api/app-settings'),
+  updateAppSettings: (body: Partial<AppSettings>) =>
+    apiJson<{ settings: AppSettings }>('/api/app-settings', { method: 'PATCH', body: JSON.stringify(body) }),
+  listSystemFonts: () => apiJson<SystemFontsResponse>('/api/system/fonts'),
   listProjects: () => apiJson<{ projects: ProjectSummary[] }>('/api/projects'),
   createProject: (body: { title: string; author?: string; withStarterDoc?: boolean }) =>
     apiJson<{ project: ProjectMeta }>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
   getProject: (id: string) => apiJson<{ project: ProjectMeta }>(`/api/projects/${id}`),
   updateProject: (id: string, body: Partial<ProjectMeta>) =>
     apiJson<{ project: ProjectMeta }>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  uploadBookTitleImage: (id: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/assets/title-image`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  deleteBookTitleImage: (id: string) =>
+    apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/assets/title-image`, { method: 'DELETE' }),
   deleteProject: (id: string) => apiJson<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
 
   createNode: (
@@ -50,10 +76,13 @@ export const api = {
     body: {
       title: string;
       type: 'folder' | 'doc';
+      zone?: BookZone;
       parentId?: string | null;
       afterNodeId?: string | null;
       beforeNodeId?: string | null;
       compileRole?: SectionRole;
+      specialKind?: SpecialPageKind;
+      pageStart?: PageStartRule;
       pageBreakBefore?: boolean;
       separatorBefore?: 'auto' | ContinuationSeparator;
     }
@@ -69,6 +98,8 @@ export const api = {
       title?: string;
       includeInCompile?: boolean;
       compileRole?: SectionRole;
+      specialKind?: SpecialPageKind | null;
+      pageStart?: PageStartRule;
       pageBreakBefore?: boolean;
       separatorBefore?: 'auto' | ContinuationSeparator;
     }
@@ -85,6 +116,23 @@ export const api = {
     apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/binder`, {
       method: 'PATCH',
       body: JSON.stringify({ binder }),
+    }),
+  replaceBookZones: (
+    id: string,
+    zones: { frontMatter?: BinderNode[]; binder?: BinderNode[]; backMatter?: BinderNode[] }
+  ) =>
+    apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/binder`, {
+      method: 'PATCH',
+      body: JSON.stringify(zones),
+    }),
+  applyFrontMatterPreset: (
+    id: string,
+    presetId: 'classic-literary' | 'compact-novel' | 'nonfiction',
+    replace = true
+  ) =>
+    apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/front-matter/preset`, {
+      method: 'POST',
+      body: JSON.stringify({ presetId, replace }),
     }),
   batchUpdateRole: (id: string, nodeIds: string[], compileRole: SectionRole) =>
     apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/nodes/batch-role`, {
@@ -103,7 +151,7 @@ export const api = {
 
   listEntities: (id: string) =>
     apiJson<{ entities: Entity[]; usage: Record<string, UsageStat> }>(`/api/projects/${id}/entities`),
-  createEntity: (id: string, body: { name: string; kind: EntityKind; aliases?: string[]; notes?: string; color?: string }) =>
+  createEntity: (id: string, body: Partial<Entity> & { name: string; kind: EntityKind }) =>
     apiJson<{ entity: Entity }>(`/api/projects/${id}/entities`, { method: 'POST', body: JSON.stringify(body) }),
   updateEntity: (id: string, entityId: string, body: Partial<Entity>) =>
     apiJson<{ entity: Entity }>(`/api/projects/${id}/entities/${entityId}`, {
@@ -112,6 +160,28 @@ export const api = {
     }),
   deleteEntity: (id: string, entityId: string) =>
     apiJson<{ ok: boolean }>(`/api/projects/${id}/entities/${entityId}`, { method: 'DELETE' }),
+  uploadEntityPortrait: (id: string, entityId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiJson<{ entity: Entity }>(`/api/projects/${id}/entities/${entityId}/portrait`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  deleteEntityPortrait: (id: string, entityId: string) =>
+    apiJson<{ entity: Entity }>(`/api/projects/${id}/entities/${entityId}/portrait`, {
+      method: 'DELETE',
+    }),
+  scanEntityMentions: (id: string, body?: { entityId?: string; caseSensitive?: boolean }) =>
+    apiJson<{ matches: UnlinkedMentionMatch[]; totalMatches: number }>(`/api/projects/${id}/entities/scan-mentions`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  linkEntityMentions: (id: string, body?: { entityId?: string; docIds?: string[]; caseSensitive?: boolean }) =>
+    apiJson<{ linkedCount: number; updatedDocIds: string[] }>(`/api/projects/${id}/entities/link-mentions`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
 
   listBlocks: (id: string) =>
     apiJson<{ blocks: ContentBlock[]; usage: Record<string, UsageStat> }>(`/api/projects/${id}/blocks`),
@@ -156,13 +226,56 @@ export const api = {
     if (projectId) fd.append('projectId', projectId);
     return apiJson<{ template: TemplateDetail }>('/api/templates/import', { method: 'POST', body: fd });
   },
+  importHtmlDesign: (file: File, opts?: { templateId?: string; name?: string; projectId?: string }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (opts?.templateId) fd.append('templateId', opts.templateId);
+    if (opts?.name) fd.append('name', opts.name);
+    if (opts?.projectId) fd.append('projectId', opts.projectId);
+    return apiJson<{ template: TemplateDetail }>('/api/templates/import-design', { method: 'POST', body: fd });
+  },
 
-  exportTex: (id: string, body: { templateId: string; includeToc?: boolean; date?: string }) =>
+  exportHtml: (
+    id: string,
+    body: {
+      templateId: string;
+      includeToc?: boolean;
+      includeCastList?: boolean;
+      includeGlossary?: boolean;
+      date?: string;
+    }
+  ) =>
+    apiJson<{ html: string; template: string }>(`/api/projects/${id}/export/html`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  exportTex: (
+    id: string,
+    body: {
+      templateId: string;
+      includeToc?: boolean;
+      includeCastList?: boolean;
+      includeGlossary?: boolean;
+      includeIndex?: boolean;
+      date?: string;
+    }
+  ) =>
     apiJson<{ tex: string; template: string }>(`/api/projects/${id}/export/tex`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  exportPdfBlob: async (id: string, body: { templateId: string; includeToc?: boolean; date?: string }): Promise<Blob> => {
+  exportPdfBlob: async (
+    id: string,
+    body: {
+      templateId: string;
+      includeToc?: boolean;
+      includeCastList?: boolean;
+      includeGlossary?: boolean;
+      includeIndex?: boolean;
+      date?: string;
+    }
+  ): Promise<Blob> => {
     const res = await fetch(`/api/projects/${id}/export/pdf`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -182,6 +295,9 @@ export const api = {
       scope: 'chapter' | 'full';
       activeNodeId?: string;
       includeToc?: boolean;
+      includeCastList?: boolean;
+      includeGlossary?: boolean;
+      includeIndex?: boolean;
       date?: string;
     }
   ) =>
@@ -189,7 +305,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  exportEpubBlob: async (id: string, body: { templateId: string; includeToc?: boolean; date?: string }): Promise<Blob> => {
+  exportEpubBlob: async (
+    id: string,
+    body: {
+      templateId: string;
+      includeToc?: boolean;
+      includeCastList?: boolean;
+      includeGlossary?: boolean;
+      date?: string;
+    }
+  ): Promise<Blob> => {
     const res = await fetch(`/api/projects/${id}/export/epub`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -208,8 +333,8 @@ export const api = {
       body: JSON.stringify({}),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Scrivener export failed' }));
-      throw new Error(err.error || 'Scrivener export failed');
+      const err = await res.json().catch(() => ({ error: '.scriv export failed' }));
+      throw new Error(err.error || '.scriv export failed');
     }
     return res.blob();
   },
@@ -295,8 +420,11 @@ export async function compileWithProjectSettings(project: ProjectMeta): Promise<
   const format: ExportFormat = project.settings.exportFormat ?? 'pdf';
   const templateId = project.settings.defaultTemplateId || 'kdp-paperback-6x9';
   const includeToc = project.settings.includeToc ?? true;
+  const includeCastList = project.settings.includeCastList ?? false;
+  const includeGlossary = project.settings.includeGlossary ?? false;
+  const includeIndex = project.settings.includeIndex ?? false;
   const date = project.settings.exportDate?.trim() || undefined;
-  const safeName = project.title.replace(/[/:*?"<>|\\]/g, '-').trim() || 'manuscript';
+  const safeName = resolveBookTitle(project).replace(/[/:*?"<>|\\]/g, '-').trim() || 'manuscript';
 
   if (format === 'scriv') {
     const blob = await api.exportScrivZipBlob(project.id);
@@ -305,18 +433,32 @@ export async function compileWithProjectSettings(project: ProjectMeta): Promise<
   }
 
   if (format === 'epub') {
-    const blob = await api.exportEpubBlob(project.id, { templateId, includeToc, date });
+    const blob = await api.exportEpubBlob(project.id, { templateId, includeToc, includeCastList, includeGlossary, date });
     triggerBlobDownload(blob, `${safeName}.epub`);
     return { format, label: `${safeName}.epub` };
   }
 
   if (format === 'tex') {
-    const res = await api.exportTex(project.id, { templateId, includeToc, date });
+    const res = await api.exportTex(project.id, {
+      templateId,
+      includeToc,
+      includeCastList,
+      includeGlossary,
+      includeIndex,
+      date,
+    });
     triggerBlobDownload(new Blob([res.tex], { type: 'application/x-tex;charset=utf-8' }), `${safeName}.tex`);
     return { format, label: `${safeName}.tex` };
   }
 
-  const blob = await api.exportPdfBlob(project.id, { templateId, includeToc, date });
+  const blob = await api.exportPdfBlob(project.id, {
+    templateId,
+    includeToc,
+    includeCastList,
+    includeGlossary,
+    includeIndex,
+    date,
+  });
   const url = URL.createObjectURL(blob);
   const win = window.open(url, '_blank');
   if (!win) {
@@ -332,7 +474,7 @@ export function tipTapToPreviewText(node: TipTapNode | undefined, entities: Map<
   if (node.type === 'text') return node.text ?? '';
   if (node.type === 'entityRef') {
     const id = String(node.attrs?.entityId ?? '');
-    return entities.get(id)?.name ?? String(node.attrs?.label ?? '[Entity]');
+    return resolveEntityLabel(entities.get(id), node.attrs);
   }
   if (node.type === 'blockRef') return '[Nested Block]';
   if (node.type === 'hardBreak') return '\n';

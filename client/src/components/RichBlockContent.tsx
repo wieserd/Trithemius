@@ -1,5 +1,6 @@
 import React from 'react';
 import { ContentBlock, Entity, TipTapNode } from '../types';
+import { resolveEntityLabel } from '../utils/entityHelpers';
 
 interface RichDocBodyProps {
   doc: TipTapNode;
@@ -21,7 +22,7 @@ function renderInline(
     if (n.type === 'entityRef') {
       const entityId = String(n.attrs?.entityId ?? '');
       const ent = entities.get(entityId);
-      const label = ent?.name ?? String(n.attrs?.label ?? 'Unknown');
+      const label = resolveEntityLabel(ent, n.attrs);
       return (
         <span
           key={key}

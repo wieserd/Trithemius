@@ -1,7 +1,7 @@
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, NodeViewProps } from '@tiptap/react';
-import { Blocks, ChevronDown, ExternalLink, Eye, Link2, Pencil } from 'lucide-react';
+import { Blocks, ChevronDown, ChevronRight, ExternalLink, Link2 } from 'lucide-react';
 import { EditorRegistryContext } from './EntityRefExtension';
 import { RichDocBody } from './RichBlockContent';
 import { InlineBlockEditor } from './InlineBlockEditor';
@@ -15,12 +15,14 @@ function BlockRefView(props: NodeViewProps) {
     blockDisplayMode,
     blockUsage,
     currentDocId,
+    autoEditBlockId,
+    onConsumeAutoEditBlock,
     onOpenBlockWindow,
     onNavigateToDoc,
     onBlockUpdated,
   } = useContext(EditorRegistryContext);
   const [usageOpen, setUsageOpen] = useState(false);
-  const [editingInline, setEditingInline] = useState(false);
+  const [editTarget, setEditTarget] = useState<'title' | 'body' | null>(null);
   const [hoverPreview, setHoverPreview] = useState(false);
 
   const blockId = String(props.node.attrs.blockId ?? '');
@@ -38,17 +40,34 @@ function BlockRefView(props: NodeViewProps) {
     props.updateAttributes({ displayMode: nextOverride });
   };
 
-  if (editingInline && block) {
+  const startInlineEdit = (target: 'title' | 'body') => {
+    if (!block) return;
+    setHoverPreview(false);
+    setUsageOpen(false);
+    setEditTarget(target);
+  };
+
+  useEffect(() => {
+    if (autoEditBlockId === blockId && block) {
+      setHoverPreview(false);
+      setUsageOpen(false);
+      setEditTarget('title');
+      onConsumeAutoEditBlock?.(blockId);
+    }
+  }, [autoEditBlockId, blockId, block, onConsumeAutoEditBlock]);
+
+  if (editTarget && block) {
     return (
       <NodeViewWrapper contentEditable={false}>
         <InlineBlockEditor
           projectId={projectId}
           block={block}
+          focusTarget={editTarget}
           onSaved={async () => {
             await onBlockUpdated?.();
-            setEditingInline(false);
+            setEditTarget(null);
           }}
-          onCancel={() => setEditingInline(false)}
+          onCancel={() => setEditTarget(null)}
           onOpenWindow={onOpenBlockWindow ? () => onOpenBlockWindow(blockId) : undefined}
         />
       </NodeViewWrapper>
@@ -103,10 +122,32 @@ function BlockRefView(props: NodeViewProps) {
         onMouseEnter={() => setHoverPreview(true)}
         onMouseLeave={() => setHoverPreview(false)}
       >
-        <span className="block-ref-link-title">
-          <Link2 size={13} />
-          <strong>{block?.title ?? `Block ${blockId}`}</strong>
-          {block?.folder && <span className="badge">{block.folder}</span>}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <button
+            type="button"
+            className="block-ref-chevron-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              setHoverPreview(false);
+              toggleOverride();
+            }}
+            title="Expand full block content"
+            aria-label="Expand block"
+          >
+            <ChevronRight size={14} />
+          </button>
+          <span
+            className={`block-ref-link-title ${block ? 'is-clickable' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              startInlineEdit('title');
+            }}
+            title={block ? 'Click to edit this Content Block inline' : undefined}
+          >
+            <Link2 size={13} />
+            <strong>{block?.title ?? `Block ${blockId}`}</strong>
+            {block?.folder && <span className="badge">{block.folder}</span>}
+          </span>
         </span>
 
         <div className="block-ref-link-actions">
@@ -114,28 +155,10 @@ function BlockRefView(props: NodeViewProps) {
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            onClick={toggleOverride}
-            title="Expand full block content inline"
-          >
-            <Eye size={12} /> Show Full
-          </button>
-          {block && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setHoverPreview(false);
-                setEditingInline(true);
-              }}
-              title="Edit this Content Block right here in place"
-            >
-              <Pencil size={12} /> Edit Here
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => onOpenBlockWindow?.(blockId)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenBlockWindow?.(blockId);
+            }}
             title="Open dedicated Content Block window"
           >
             <ExternalLink size={12} />
@@ -161,33 +184,50 @@ function BlockRefView(props: NodeViewProps) {
     return (
       <NodeViewWrapper className="block-ref-seamless" contentEditable={false}>
         <div className="block-ref-seamless-bar">
-          <span>
-            <Blocks size={11} /> {block?.title ?? blockId}
-          </span>
-          {renderUsagePopover()}
-          {block && (
-            <button
-              type="button"
-              className="sidebar-action-btn"
-              onClick={() => setEditingInline(true)}
-              title="Edit inline here"
-            >
-              <Pencil size={11} />
-            </button>
-          )}
-          <button type="button" className="sidebar-action-btn" onClick={toggleOverride} title="Collapse to link pill">
-            <Link2 size={11} />
-          </button>
           <button
             type="button"
             className="sidebar-action-btn"
-            onClick={() => onOpenBlockWindow?.(blockId)}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleOverride();
+            }}
+            title="Collapse block to link"
+            aria-label="Collapse block"
+          >
+            <ChevronDown size={12} />
+          </button>
+          <span
+            className={block ? 'block-ref-clickable-title' : undefined}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              startInlineEdit('title');
+            }}
+            title={block ? 'Click to edit this Content Block inline' : undefined}
+          >
+            <Blocks size={11} /> {block?.title ?? blockId}
+          </span>
+          {renderUsagePopover()}
+          <button
+            type="button"
+            className="sidebar-action-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenBlockWindow?.(blockId);
+            }}
             title="Open source block window"
           >
             <ExternalLink size={11} />
           </button>
         </div>
-        <div className="block-ref-rich-body">
+        <div
+          className={`block-ref-rich-body ${block ? 'is-clickable' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            startInlineEdit('body');
+          }}
+          title={block ? 'Click to edit this Content Block inline' : undefined}
+        >
           {block ? (
             <RichDocBody doc={block.doc} entities={entities} blocks={blocks} visited={new Set([blockId])} />
           ) : (
@@ -201,42 +241,56 @@ function BlockRefView(props: NodeViewProps) {
   return (
     <NodeViewWrapper className="block-ref-card" contentEditable={false}>
       <div className="block-ref-header">
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <Blocks size={13} />
-          <span>{block?.title ?? blockId}</span>
-          {block?.folder && <span className="badge">{block.folder}</span>}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <button
+            type="button"
+            className="block-ref-chevron-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleOverride();
+            }}
+            title="Collapse block to link"
+            aria-label="Collapse block"
+          >
+            <ChevronDown size={14} />
+          </button>
+          <span
+            className={block ? 'block-ref-clickable-title' : undefined}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              startInlineEdit('title');
+            }}
+            title={block ? 'Click to edit this Content Block inline' : undefined}
+          >
+            <Blocks size={13} />
+            <span>{block?.title ?? blockId}</span>
+            {block?.folder && <span className="badge">{block.folder}</span>}
+          </span>
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           {renderUsagePopover()}
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            onClick={toggleOverride}
-            title="Collapse this block to link view"
-          >
-            <Link2 size={12} /> Link Only
-          </button>
-          {block && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setEditingInline(true)}
-              title="Edit this Content Block right here"
-            >
-              <Pencil size={12} /> Edit Here
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => onOpenBlockWindow?.(blockId)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenBlockWindow?.(blockId);
+            }}
             title="Open dedicated Blocks window"
           >
             <ExternalLink size={12} />
           </button>
         </span>
       </div>
-      <div className="block-ref-rich-body">
+      <div
+        className={`block-ref-rich-body ${block ? 'is-clickable' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          startInlineEdit('body');
+        }}
+        title={block ? 'Click to edit this Content Block inline' : undefined}
+      >
         {block ? (
           <RichDocBody doc={block.doc} entities={entities} blocks={blocks} visited={new Set([blockId])} />
         ) : (

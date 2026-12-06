@@ -136,7 +136,7 @@ export async function importScrivenerBundle(
     const project = options?.targetProjectId
       ? await loadProject(options.targetProjectId)
       : await createProject({
-          title: baseTitle || 'Imported Scrivener Project',
+          title: baseTitle || 'Imported .scriv Project',
           author: projectXml.Author ?? '',
           withStarterDoc: false,
         });

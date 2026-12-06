@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Plus, Upload, Trash2, FolderInput, CheckCircle2 } from 'lucide-react';
-import { api } from '../api';
+import { BookOpen, Plus, Upload, Trash2, FolderInput, CheckCircle2, Settings } from 'lucide-react';
+import { api, openDedicatedWindow } from '../api';
 import { ImportReport, ProjectSummary } from '../types';
 import { ImportToast } from '../components/ImportToast';
 import { NativeDragDetail, hasExternalFiles } from '../utils/binderTree';
+import { useI18n } from '../i18n';
 
 export function ProjectsPage() {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
@@ -150,11 +152,18 @@ export function ProjectsPage() {
           <span className="badge">Calm Writing Studio</span>
         </div>
         <div className="topbar-right">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => openDedicatedWindow('/settings', 'trithemius-app-settings', 680, 600)}
+          >
+            <Settings size={14} /> {t('projects.appSettings')}
+          </button>
           <button type="button" className="btn" onClick={() => setShowImport((v) => !v)}>
-            <Upload size={14} /> Import (.scriv / Word / .tex / .md / .txt)
+            <Upload size={14} /> {t('projects.importFiles')} (.scriv / Word / .tex / .md / .txt)
           </button>
           <button type="button" className="btn btn-primary" onClick={() => setShowNew((v) => !v)}>
-            <Plus size={14} /> New Project
+            <Plus size={14} /> {t('projects.newProject')}
           </button>
         </div>
       </header>
@@ -293,14 +302,14 @@ export function ProjectsPage() {
         )}
 
         <div>
-          <h2 style={{ fontSize: 18, margin: '0 0 14px', fontWeight: 600 }}>Your Projects</h2>
+          <h2 style={{ fontSize: 18, margin: '0 0 14px', fontWeight: 600 }}>{t('projects.yourProjects')}</h2>
           {loading ? (
             <div style={{ color: 'var(--ink-muted)', fontSize: 14 }}>Loading projects…</div>
           ) : projects.length === 0 ? (
             <div className="card" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-muted)' }}>
-              <p style={{ marginTop: 0 }}>No projects yet. Create one or import your Scrivener / Word / LaTeX files.</p>
+              <p style={{ marginTop: 0 }}>{t('projects.empty')}</p>
               <button type="button" className="btn btn-primary" onClick={() => setShowNew(true)}>
-                <Plus size={14} /> Create First Project
+                <Plus size={14} /> {t('projects.newProject')}
               </button>
             </div>
           ) : (

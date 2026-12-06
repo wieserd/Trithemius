@@ -1,5 +1,34 @@
 export type NodeType = 'folder' | 'doc';
 
+export type BookZone = 'front' | 'body' | 'back';
+export type PageStartRule = 'auto' | 'next' | 'odd' | 'even';
+export type GlobalStartRule = 'odd' | 'next';
+export type PageNumberingMode = 'continuous-hidden' | 'restart-hidden' | 'roman-front';
+export type SpecialPageKind =
+  | 'half-title'
+  | 'synopsis'
+  | 'title-page'
+  | 'copyright'
+  | 'minor-title'
+  | 'dedication'
+  | 'epigraph'
+  | 'toc'
+  | 'blank-page'
+  | 'foreword'
+  | 'afterword'
+  | 'cast-list'
+  | 'glossary'
+  | 'index'
+  | 'colophon'
+  | 'custom';
+
+export interface BookPaginationSettings {
+  numberingMode: PageNumberingMode;
+  bodyStartOn: GlobalStartRule;
+  chapterStartOn: GlobalStartRule;
+  partStartOn: GlobalStartRule;
+}
+
 export type SectionRole = 'auto' | 'part' | 'chapter' | 'section' | 'continuation' | 'frontmatter';
 export type ResolvedSectionRole = Exclude<SectionRole, 'auto'>;
 export type ContinuationSeparator = 'none' | 'blank-line' | 'ornament';
@@ -10,6 +39,8 @@ export interface BinderNode {
   type: NodeType;
   includeInCompile: boolean;
   compileRole?: SectionRole;
+  specialKind?: SpecialPageKind;
+  pageStart?: PageStartRule;
   pageBreakBefore?: boolean;
   separatorBefore?: 'auto' | ContinuationSeparator;
   createdAt: string;
@@ -20,20 +51,48 @@ export interface BinderNode {
 
 export type ExportFormat = 'pdf' | 'epub' | 'tex' | 'scriv';
 
+export type UiLanguage = 'en' | 'de' | 'es' | 'it' | 'ru';
+
+export interface AppSettings {
+  language: UiLanguage;
+  uiDensity: 'comfortable' | 'compact';
+  editorFontSize: 'small' | 'normal' | 'large';
+  defaultEditorFont: 'serif' | 'sans' | 'mono';
+  defaultWriteView: 'continuous' | 'single' | 'print';
+}
+
+export interface BookMetadata {
+  bookTitle?: string;
+  subtitle?: string;
+  publisher?: string;
+  edition?: string;
+  isbn?: string;
+  titleImageFile?: string;
+  includeCopyrightPage?: boolean;
+  copyrightText?: string;
+}
+
 export interface ProjectMeta {
   id: string;
   title: string;
   author: string;
   createdAt: string;
   updatedAt: string;
+  frontMatter?: BinderNode[];
   binder: BinderNode[];
+  backMatter?: BinderNode[];
   trash: BinderNode[];
   settings: {
     defaultTemplateId: string;
     fontFamily: 'serif' | 'sans' | 'mono';
     exportFormat?: ExportFormat;
     includeToc?: boolean;
+    includeCastList?: boolean;
+    includeGlossary?: boolean;
+    includeIndex?: boolean;
     exportDate?: string;
+    bookMeta?: BookMetadata;
+    pagination?: BookPaginationSettings;
   };
 }
 
@@ -65,13 +124,58 @@ export interface DocumentData {
 
 export type EntityKind = 'character' | 'place' | 'concept' | 'term';
 
+export interface EntityVariant {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export interface EntityAttribute {
+  key: string;
+  value: string;
+}
+
+export interface EntityRelationship {
+  id: string;
+  targetEntityId: string;
+  label: string;
+  notes?: string;
+}
+
+export interface EntityMilestone {
+  id: string;
+  docId: string;
+  summary: string;
+}
+
 export interface Entity {
   id: string;
   name: string;
   kind: EntityKind;
+  folder?: string;
+  shortDescription?: string;
   aliases: string[];
+  variants?: EntityVariant[];
+  attributes?: EntityAttribute[];
+  relationships?: EntityRelationship[];
+  milestones?: EntityMilestone[];
+  portraitFile?: string;
+  includeInCastList?: boolean;
+  includeInIndex?: boolean;
   notes: string;
   color: string;
+}
+
+export interface UnlinkedMentionMatch {
+  docId: string;
+  docTitle: string;
+  docPath: string;
+  entityId: string;
+  entityName: string;
+  matchedText: string;
+  variantId?: string;
+  count: number;
+  preview: string;
 }
 
 export type BlockDisplayMode = 'link' | 'card' | 'seamless';
@@ -90,6 +194,7 @@ export interface UsageLocation {
   title: string;
   path: string;
   count: number;
+  snippets?: string[];
 }
 
 export interface UsageStat {
@@ -99,14 +204,62 @@ export interface UsageStat {
 }
 
 export type LatexEngine = 'xelatex' | 'lualatex' | 'pdflatex';
+export type RenderMode = 'latex' | 'html';
 export type PagePreset = '5x8in' | '5.5x8.5in' | '6x9in' | 'a5' | 'a4' | 'letter' | 'custom';
 export type PageNumberPlacement = 'bottom-center' | 'bottom-outer' | 'top-outer' | 'none';
+export type TitlePageStyle = 'classic-centered' | 'modern-left' | 'editorial-rule' | 'framed';
+export type ChapterOpenerStyle = 'classic' | 'centered-ornament' | 'big-number' | 'editorial-rule' | 'modern-sans';
+export type QuoteStyle = 'italic-indent' | 'accent-bar' | 'tinted-box';
+
+export interface BookDesignSpec {
+  presetId?: string;
+  colors: {
+    text: string;
+    heading: string;
+    accent: string;
+  };
+  titlePage: {
+    style: TitlePageStyle;
+    titleSizePt: number;
+    subtitleSizePt: number;
+    uppercaseTitle: boolean;
+    showRule: boolean;
+    ornament: string;
+  };
+  chapterOpener: {
+    style: ChapterOpenerStyle;
+    sizePt: number;
+    align: 'left' | 'center' | 'right';
+    uppercase: boolean;
+    smallCaps: boolean;
+    ornament: string;
+    dropCap: boolean;
+  };
+  headings: {
+    h1SizePt: number;
+    h2SizePt: number;
+    h3SizePt: number;
+    bold: boolean;
+    italic: boolean;
+    uppercase: boolean;
+    underlineRule: boolean;
+  };
+  quotes: {
+    style: QuoteStyle;
+  };
+}
 
 export interface PublishingTemplate {
   schemaVersion: 1;
   id: string;
   name: string;
   description: string;
+  renderMode?: RenderMode;
+  design?: BookDesignSpec;
+  customHtml?: {
+    html?: string;
+    css?: string;
+  };
   page: {
     preset: PagePreset;
     width: number;
@@ -167,6 +320,7 @@ export interface TemplateManifest {
   id: string;
   name: string;
   description: string;
+  renderMode?: RenderMode;
   engine: LatexEngine;
   topLevelHeading: 'chapter' | 'section';
   scope?: 'global' | 'project';

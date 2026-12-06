@@ -14,7 +14,13 @@ fi
 
 echo "Assembling macOS app bundle at $APP_DIR..."
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$ROOT_DIR/server/bin"
+
+swiftc -O -swift-version 5 \
+  -framework Cocoa \
+  -framework WebKit \
+  -o "$ROOT_DIR/server/bin/trithemius-html2pdf" \
+  "$ROOT_DIR/macos/TrithemiusHtmlToPdf.swift"
 
 swiftc -O -swift-version 5 \
   -framework Cocoa \

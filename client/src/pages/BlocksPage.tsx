@@ -335,7 +335,8 @@ export function BlocksPage() {
                   blocks={blocks}
                   blockUsage={blockUsage}
                   allowBlockInsertion={true}
-                  placeholder="Write reusable content here (insert @ Entities or nest other Blocks)…"
+                  onBlockUpdated={refreshAll}
+                  placeholder="Write reusable content here (type / for commands, @ for entities)…"
                   onChange={(json) => setDocDraft(json)}
                 />
 

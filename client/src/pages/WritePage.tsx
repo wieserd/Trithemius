@@ -12,43 +12,63 @@ import {
   FolderPlus,
   Blocks,
   GripVertical,
+  Users,
   X,
 } from 'lucide-react';
 import { api, openDedicatedWindow, tipTapToPreviewText } from '../api';
 import {
   BinderNode,
   BlockDisplayMode,
+  BookZone,
   DocumentData,
   ImportReport,
+  PageStartRule,
   SectionRole,
+  SpecialPageKind,
   TemplateDetail,
   TipTapNode,
 } from '../types';
 import { broadcastLocalSync, useProjectSync } from '../hooks/useProjectSync';
+import { useI18n } from '../i18n';
 import { Editor } from '../components/Editor';
 import { StaticDocView } from '../components/StaticDocView';
 import { StructureSidebar } from '../components/StructureSidebar';
 import { BlocksSidebarPanel } from '../components/BlocksSidebarPanel';
+import { EntitiesSidebarPanel } from '../components/EntitiesSidebarPanel';
 import { ProjectTopBar } from '../components/ProjectTopBar';
 import { QuickJumpModal } from '../components/QuickJumpModal';
 import { ImportToast } from '../components/ImportToast';
 import { PrintPreviewPane } from '../components/PrintPreviewPane';
+import {
+  AutoEntitySectionCard,
+  BlankPageCard,
+  PageStartPillSelect,
+  TitlePageCard,
+  TocPreviewCard,
+} from '../components/SpecialPageCards';
+import { InsertNodePayload } from '../components/SectionActionMenu';
 import { ROLE_OPTIONS, resolveClientRole, roleLabelText } from '../utils/sectionRoles';
+import {
+  getSpecialKindMeta,
+  resolveBookTitle,
+} from '../utils/bookStructure';
 import {
   DropImportPayload,
   NativeDragDetail,
   hasExternalFiles,
   isBlockDrag,
+  isEntityDrag,
   isPanelDrag,
 } from '../utils/binderTree';
 
 type DockSide = 'left' | 'right' | 'hidden';
-type PanelKey = 'structure' | 'blocks';
+type PanelKey = 'structure' | 'blocks' | 'entities';
 
 interface DockState {
   structure: DockSide;
   blocks: DockSide;
-  lastSide: { structure: 'left' | 'right'; blocks: 'left' | 'right' };
+  entities: DockSide;
+  lastSide: { structure: 'left' | 'right'; blocks: 'left' | 'right'; entities: 'left' | 'right' };
 }
 
 function loadInitialDockState(): DockState {
@@ -59,31 +79,39 @@ function loadInitialDockState(): DockState {
       return {
         structure: p.structure === 'right' || p.structure === 'hidden' ? p.structure : 'left',
         blocks: p.blocks === 'right' || p.blocks === 'hidden' ? p.blocks : 'left',
+        entities: p.entities === 'right' || p.entities === 'hidden' ? p.entities : 'left',
         lastSide: {
           structure: p.lastSide?.structure === 'right' ? 'right' : 'left',
           blocks: p.lastSide?.blocks === 'right' ? 'right' : 'left',
+          entities: p.lastSide?.entities === 'right' ? 'right' : 'left',
         },
       };
     }
   } catch {
     // ignore
   }
-  return { structure: 'left', blocks: 'left', lastSide: { structure: 'left', blocks: 'left' } };
+  return {
+    structure: 'left',
+    blocks: 'left',
+    entities: 'left',
+    lastSide: { structure: 'left', blocks: 'left', entities: 'left' },
+  };
 }
 
 interface FlatItem {
   node: BinderNode;
+  zone: BookZone;
   depth: number;
   trail: BinderNode[];
 }
 
-function flattenBinder(nodes: BinderNode[], depth = 0, trail: BinderNode[] = []): FlatItem[] {
+function flattenBinder(nodes: BinderNode[], zone: BookZone, depth = 0, trail: BinderNode[] = []): FlatItem[] {
   const out: FlatItem[] = [];
   for (const n of nodes) {
     const nextTrail = [...trail, n];
-    out.push({ node: n, depth, trail: nextTrail });
+    out.push({ node: n, zone, depth, trail: nextTrail });
     if (n.children && n.children.length > 0) {
-      out.push(...flattenBinder(n.children, depth + 1, nextTrail));
+      out.push(...flattenBinder(n.children, zone, depth + 1, nextTrail));
     }
   }
   return out;
@@ -97,7 +125,8 @@ function countWordsSimple(text: string): number {
 export function WritePage() {
   const { projectId, docId } = useParams<{ projectId: string; docId?: string }>();
   const navigate = useNavigate();
-  const { project, entities, blocks, blockUsage, loading, error, refreshAll } = useProjectSync(projectId);
+  const { t, settings: appSettings } = useI18n();
+  const { project, entities, blocks, entityUsage, blockUsage, loading, error, refreshAll } = useProjectSync(projectId);
 
   const [docsMap, setDocsMap] = useState<Record<string, DocumentData>>({});
   const [docsLoaded, setDocsLoaded] = useState(false);
@@ -118,6 +147,11 @@ export function WritePage() {
     return 'card';
   });
   const [pendingInsertBlock, setPendingInsertBlock] = useState<{ id: string; nonce: number } | null>(null);
+  const [pendingInsertEntity, setPendingInsertEntity] = useState<{
+    entityId: string;
+    variantId?: string;
+    nonce: number;
+  } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewNonce, setPreviewNonce] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(docId ?? null);
@@ -184,8 +218,17 @@ export function WritePage() {
 
   const flatItems = useMemo(() => {
     if (!project) return [];
-    return flattenBinder(project.binder);
+    return [
+      ...flattenBinder(project.frontMatter ?? [], 'front'),
+      ...flattenBinder(project.binder, 'body'),
+      ...flattenBinder(project.backMatter ?? [], 'back'),
+    ];
   }, [project]);
+
+  const orderedDocIds = useMemo(
+    () => flatItems.filter((f) => f.node.type === 'doc').map((f) => f.node.id),
+    [flatItems]
+  );
 
   const firstEditableId = useMemo(() => {
     const firstDoc = flatItems.find((f) => f.node.type === 'doc');
@@ -419,6 +462,88 @@ export function WritePage() {
     setPreviewNonce((n) => n + 1);
   };
 
+  const handleReorderZones = async (nextZones: {
+    frontMatter: BinderNode[];
+    binder: BinderNode[];
+    backMatter: BinderNode[];
+  }) => {
+    if (!projectId) return;
+    await api.replaceBookZones(projectId, nextZones);
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+    setPreviewNonce((n) => n + 1);
+  };
+
+  const handleChangePageStart = async (node: BinderNode, pageStart: PageStartRule) => {
+    if (!projectId) return;
+    await api.updateNode(projectId, node.id, { pageStart, pageBreakBefore: pageStart === 'next' });
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+    setPreviewNonce((n) => n + 1);
+  };
+
+  const handleCreateZoneNode = async (
+    zone: BookZone,
+    specialKind: SpecialPageKind,
+    title: string,
+    pageStart: PageStartRule
+  ) => {
+    if (!projectId) return;
+    const { node } = await api.createNode(projectId, {
+      title,
+      type: 'doc',
+      zone,
+      compileRole: 'frontmatter',
+      specialKind,
+      pageStart,
+    });
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+    await loadDocs();
+    setTimeout(() => scrollToAndActivate(node.id, true), 50);
+  };
+
+  const handleInsertItem = async (payload: InsertNodePayload) => {
+    if (!projectId) return;
+    const { node } = await api.createNode(projectId, {
+      title: payload.title,
+      type: payload.type,
+      zone: payload.zone,
+      parentId: payload.parentId ?? null,
+      afterNodeId: payload.afterNodeId ?? null,
+      compileRole: payload.compileRole,
+      specialKind: payload.specialKind,
+      pageStart: payload.pageStart,
+    });
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+    await loadDocs();
+    setPreviewNonce((n) => n + 1);
+    setTimeout(() => scrollToAndActivate(node.id, payload.type === 'doc'), 50);
+  };
+
+  const handleTrashNode = async (node: BinderNode) => {
+    if (!projectId) return;
+    await api.trashNode(projectId, node.id);
+    if (activeId === node.id) {
+      setActiveId(null);
+    }
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+    setPreviewNonce((n) => n + 1);
+  };
+
+  const handleApplyFrontPreset = async (presetId: 'classic-literary' | 'compact-novel' | 'nonfiction') => {
+    if (!projectId) return;
+    const updated = await api.applyFrontMatterPreset(projectId, presetId, true);
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+    await loadDocs();
+    const firstFront = updated.project.frontMatter?.[0];
+    if (firstFront) setTimeout(() => scrollToAndActivate(firstFront.id, false), 50);
+    setPreviewNonce((n) => n + 1);
+  };
+
   const handleChangeBlockDisplayMode = (mode: BlockDisplayMode) => {
     setBlockDisplayMode(mode);
     try {
@@ -437,6 +562,48 @@ export function WritePage() {
       setAutoFocusEditor(true);
     }
     setPendingInsertBlock({ id: blockId, nonce: Date.now() });
+  };
+
+  const handleInsertEntityIntoActive = (entityId: string, variantId?: string) => {
+    const targetDocId = activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId;
+    if (!targetDocId) return;
+    if (effectiveActiveId !== targetDocId) {
+      scrollToAndActivate(targetDocId, true);
+    } else {
+      setAutoFocusEditor(true);
+    }
+    setPendingInsertEntity({ entityId, variantId, nonce: Date.now() });
+  };
+
+  const handleAppendEntityToDoc = async (targetDocId: string, entityId: string, variantId?: string) => {
+    if (!projectId) return;
+    const ent = entityMap.get(entityId);
+    const existing = docsMapRef.current[targetDocId] ?? (await api.getDoc(projectId, targetDocId)).doc;
+    const refNode: TipTapNode = {
+      type: 'entityRef',
+      attrs: { entityId, label: ent?.name ?? '@entity', ...(variantId ? { variantId } : {}) },
+    };
+    const content = [...(existing.doc.content ?? [])];
+    if (content.length === 0) {
+      content.push({ type: 'paragraph', content: [refNode, { type: 'text', text: ' ' }] });
+    } else {
+      const last = content[content.length - 1];
+      if (last.type === 'paragraph') {
+        content[content.length - 1] = {
+          ...last,
+          content: [...(last.content ?? []), { type: 'text', text: ' ' }, refNode, { type: 'text', text: ' ' }],
+        };
+      } else {
+        content.push({ type: 'paragraph', content: [refNode, { type: 'text', text: ' ' }] });
+      }
+    }
+    await api.saveDoc(projectId, targetDocId, { doc: { type: 'doc', content } });
+    dirtyDocs.current.delete(targetDocId);
+    setDocVersions((prev) => ({ ...prev, [targetDocId]: (prev[targetDocId] ?? 0) + 1 }));
+    broadcastLocalSync(projectId, 'doc');
+    await refreshAll();
+    await loadDocs();
+    scrollToAndActivate(targetDocId, true);
   };
 
   const handleAppendBlockToDoc = async (targetDocId: string, blockId: string) => {
@@ -640,12 +807,14 @@ export function WritePage() {
     '--pb-chapter-drop': `${Math.max(16, Math.round((activeTemplate?.chapters.dropSpaceMm ?? 24) * 1.8))}px`,
   } as React.CSSProperties;
 
-  const resolveHeaderToken = (raw: string | undefined) =>
-    (raw ?? '')
+  const resolveHeaderToken = (raw: string | undefined) => {
+    const bookTitle = resolveBookTitle(project);
+    return (raw ?? '')
       .replaceAll('{{author}}', project.author || 'Author')
-      .replaceAll('{{title}}', project.title)
-      .replaceAll('{{chapter}}', trail[0]?.title || project.title)
+      .replaceAll('{{title}}', bookTitle)
+      .replaceAll('{{chapter}}', trail[0]?.title || bookTitle)
       .trim();
+  };
 
   return (
     <div className="app-shell write-app-shell">
@@ -660,7 +829,7 @@ export function WritePage() {
               onClick={() => togglePanel('structure')}
               title={`Toggle Structure Panel (⌘\\) — currently ${dockState.structure}`}
             >
-              <PanelLeft size={14} /> Structure
+              <PanelLeft size={14} /> {t('write.structurePanel')}
             </button>
             <button
               type="button"
@@ -668,7 +837,15 @@ export function WritePage() {
               onClick={() => togglePanel('blocks')}
               title={`Toggle Content Blocks Panel — currently ${dockState.blocks}`}
             >
-              <Blocks size={14} /> Blocks ({blocks.length})
+              <Blocks size={14} /> {t('write.blocksPanel')} ({blocks.length})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm ${dockState.entities !== 'hidden' ? 'active-pill' : ''}`}
+              onClick={() => togglePanel('entities')}
+              title={`Toggle Characters & Entities Panel — currently ${dockState.entities}`}
+            >
+              <Users size={14} /> {t('write.entitiesPanel')} ({entities.length})
             </button>
           </div>
         }
@@ -686,8 +863,8 @@ export function WritePage() {
         rightExtra={
           <>
             <span style={{ fontSize: 12, color: 'var(--ink-muted)', marginRight: 6 }}>
-              {totalWords.toLocaleString()} words ·{' '}
-              {saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : 'Editing'}
+              {totalWords.toLocaleString()} {t('write.words')} ·{' '}
+              {saveState === 'saved' ? t('write.saved') : saveState === 'saving' ? t('write.saving') : t('write.editing')}
             </span>
             <div className="segmented-control" title="Switch between All, Focus, and Paperback Print drafting modes">
               <button
@@ -695,21 +872,21 @@ export function WritePage() {
                 className={`seg-btn ${viewMode === 'continuous' ? 'active' : ''}`}
                 onClick={() => setViewMode('continuous')}
               >
-                <ScrollText size={12} /> All
+                <ScrollText size={12} /> {t('write.all')}
               </button>
               <button
                 type="button"
                 className={`seg-btn ${viewMode === 'single' ? 'active' : ''}`}
                 onClick={() => setViewMode('single')}
               >
-                <FileText size={12} /> Focus
+                <FileText size={12} /> {t('write.focus')}
               </button>
               <button
                 type="button"
                 className={`seg-btn ${viewMode === 'print' ? 'active' : ''}`}
                 onClick={() => setViewMode('print')}
               >
-                <BookOpen size={12} /> Print
+                <BookOpen size={12} /> {t('write.print')}
               </button>
             </div>
             <button
@@ -718,10 +895,10 @@ export function WritePage() {
               onClick={() => setPreviewOpen((v) => !v)}
               title="Toggle live real XeLaTeX PDF print preview split pane"
             >
-              <BookOpen size={13} /> PDF Preview
+              <BookOpen size={13} /> {t('write.pdfPreview')}
             </button>
             <button type="button" className="btn btn-sm" onClick={() => setJumpOpen(true)} title="Cmd+K">
-              <Search size={13} /> Jump (⌘K)
+              <Search size={13} /> {t('write.jump')}
             </button>
           </>
         }
@@ -729,62 +906,56 @@ export function WritePage() {
 
       <div className="write-layout">
         {(() => {
-          const renderDock = (side: 'left' | 'right') => {
-            const hasStructure = dockState.structure === side;
-            const hasBlocks = dockState.blocks === side;
-            if (!hasStructure && !hasBlocks) return null;
+          const panelTitle = (p: PanelKey) =>
+            p === 'structure'
+              ? 'Structure'
+              : p === 'blocks'
+              ? `Blocks (${blocks.length})`
+              : `Entities (${entities.length})`;
 
-            const shownPanel: PanelKey =
-              hasStructure && hasBlocks
-                ? side === 'left'
-                  ? leftTab
-                  : rightTab
-                : hasStructure
-                ? 'structure'
-                : 'blocks';
+          const renderDock = (side: 'left' | 'right') => {
+            const visiblePanels: PanelKey[] = (['structure', 'blocks', 'entities'] as PanelKey[]).filter(
+              (p) => dockState[p] === side
+            );
+            if (visiblePanels.length === 0) return null;
+
+            const activeTab = side === 'left' ? leftTab : rightTab;
+            const shownPanel: PanelKey = visiblePanels.includes(activeTab) ? activeTab : visiblePanels[0];
             const oppositeSide: 'left' | 'right' = side === 'left' ? 'right' : 'left';
 
             return (
               <aside className={`structure-sidebar ${side === 'right' ? 'is-right-dock' : ''}`}>
                 <div className="dock-header-bar">
-                  {hasStructure && hasBlocks ? (
-                    <div className="sidebar-tabs" style={{ flex: 1, borderBottom: 'none' }}>
-                      <button
-                        type="button"
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData('application/x-trithemius-panel', 'structure');
-                          e.dataTransfer.effectAllowed = 'move';
-                          setDraggingPanel('structure');
-                        }}
-                        onDragEnd={() => {
-                          setDraggingPanel(null);
-                          setHoverSnapSide(null);
-                        }}
-                        className={`sidebar-tab-btn ${shownPanel === 'structure' ? 'active' : ''}`}
-                        onClick={() => (side === 'left' ? setLeftTab('structure') : setRightTab('structure'))}
-                        title="Click to view Structure or drag tab to snap to left/right edge"
-                      >
-                        <GripVertical size={11} style={{ opacity: 0.5 }} /> Structure
-                      </button>
-                      <button
-                        type="button"
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData('application/x-trithemius-panel', 'blocks');
-                          e.dataTransfer.effectAllowed = 'move';
-                          setDraggingPanel('blocks');
-                        }}
-                        onDragEnd={() => {
-                          setDraggingPanel(null);
-                          setHoverSnapSide(null);
-                        }}
-                        className={`sidebar-tab-btn ${shownPanel === 'blocks' ? 'active' : ''}`}
-                        onClick={() => (side === 'left' ? setLeftTab('blocks') : setRightTab('blocks'))}
-                        title="Click to view Blocks or drag tab to snap to left/right edge"
-                      >
-                        <GripVertical size={11} style={{ opacity: 0.5 }} /> Blocks ({blocks.length})
-                      </button>
+                  {visiblePanels.length > 1 ? (
+                    <div
+                      className="sidebar-tabs"
+                      style={{
+                        flex: 1,
+                        borderBottom: 'none',
+                        gridTemplateColumns: `repeat(${visiblePanels.length}, 1fr)`,
+                      }}
+                    >
+                      {visiblePanels.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData('application/x-trithemius-panel', p);
+                            e.dataTransfer.effectAllowed = 'move';
+                            setDraggingPanel(p);
+                          }}
+                          onDragEnd={() => {
+                            setDraggingPanel(null);
+                            setHoverSnapSide(null);
+                          }}
+                          className={`sidebar-tab-btn ${shownPanel === p ? 'active' : ''}`}
+                          onClick={() => (side === 'left' ? setLeftTab(p) : setRightTab(p))}
+                          title={`Click to view ${panelTitle(p)} or drag tab to snap to left/right edge`}
+                        >
+                          <GripVertical size={11} style={{ opacity: 0.5 }} /> {panelTitle(p)}
+                        </button>
+                      ))}
                     </div>
                   ) : (
                     <div
@@ -802,7 +973,7 @@ export function WritePage() {
                       title="Drag to snap this panel to the left or right side"
                     >
                       <GripVertical size={13} style={{ opacity: 0.55 }} />
-                      {shownPanel === 'structure' ? 'Structure' : `Blocks (${blocks.length})`}
+                      {panelTitle(shownPanel)}
                     </div>
                   )}
 
@@ -810,7 +981,7 @@ export function WritePage() {
                     <button
                       type="button"
                       className="sidebar-action-btn"
-                      title={`Snap ${shownPanel === 'structure' ? 'Structure' : 'Blocks'} to ${oppositeSide} side`}
+                      title={`Snap ${panelTitle(shownPanel)} to ${oppositeSide} side`}
                       onClick={() => movePanel(shownPanel, oppositeSide)}
                     >
                       {side === 'left' ? <PanelRight size={13} /> : <PanelLeft size={13} />}
@@ -818,7 +989,7 @@ export function WritePage() {
                     <button
                       type="button"
                       className="sidebar-action-btn"
-                      title={`Hide ${shownPanel === 'structure' ? 'Structure' : 'Blocks'} panel`}
+                      title={`Hide ${panelTitle(shownPanel)} panel`}
                       onClick={() => movePanel(shownPanel, 'hidden')}
                     >
                       <X size={13} />
@@ -830,18 +1001,27 @@ export function WritePage() {
                   <StructureSidebar
                     embedded
                     projectId={project.id}
+                    project={project}
+                    frontMatter={project.frontMatter}
                     binder={project.binder}
+                    backMatter={project.backMatter}
                     activeNodeId={effectiveActiveId}
                     totalWords={totalWords}
                     activeTemplate={activeTemplate}
                     onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
                     onInsertAfter={handleInsertAfter}
                     onInsertInside={handleInsertInside}
+                    onCreateZoneNode={handleCreateZoneNode}
+                    onInsertItem={handleInsertItem}
+                    onTrashNode={handleTrashNode}
+                    onApplyFrontPreset={handleApplyFrontPreset}
                     onChangeRole={handleChangeRole}
+                    onChangePageStart={handleChangePageStart}
                     onReorderBinder={handleReorderBinder}
+                    onReorderZones={handleReorderZones}
                     onDropFiles={handleDropImport}
                   />
-                ) : (
+                ) : shownPanel === 'blocks' ? (
                   <BlocksSidebarPanel
                     projectId={project.id}
                     blocks={blocks}
@@ -850,6 +1030,19 @@ export function WritePage() {
                     activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
                     dockSide={side}
                     onInsertBlock={handleInsertBlockIntoActive}
+                    onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+                    onRefresh={refreshAll}
+                  />
+                ) : (
+                  <EntitiesSidebarPanel
+                    projectId={project.id}
+                    entities={entities}
+                    blocks={blocks}
+                    entityUsage={entityUsage}
+                    activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
+                    orderedDocIds={orderedDocIds}
+                    dockSide={side}
+                    onInsertEntity={handleInsertEntityIntoActive}
                     onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
                     onRefresh={refreshAll}
                   />
@@ -929,18 +1122,26 @@ export function WritePage() {
               let chapterCounter = 0;
               let hasPrintContent = false;
 
-              const renderedItems = itemsToRender.map(({ node, depth }, idx) => {
+              const renderedItems = itemsToRender.map(({ node, zone, depth }, idx) => {
                 const isActive = node.id === effectiveActiveId;
                 const currentTitle = titleDrafts[node.id] ?? node.title;
                 const showDividerAfter = viewMode === 'continuous' && idx < itemsToRender.length - 1;
-                const effectiveRole = resolveClientRole(node, depth, activeTemplate);
-                const isContinuation = effectiveRole === 'continuation';
-                if (effectiveRole === 'chapter') {
+                const effectiveRole = zone === 'body' ? resolveClientRole(node, depth, activeTemplate) : 'frontmatter';
+                const isContinuation = zone === 'body' && effectiveRole === 'continuation';
+                if (zone === 'body' && effectiveRole === 'chapter') {
                   chapterCounter++;
                 }
                 const thisChapterNumber = chapterCounter;
                 const hadContentBefore = hasPrintContent;
                 hasPrintContent = true;
+                const kindMeta = zone !== 'body' ? getSpecialKindMeta(node.specialKind) : undefined;
+                const isSpecialAutoCard =
+                  node.specialKind === 'title-page' ||
+                  node.specialKind === 'toc' ||
+                  node.specialKind === 'blank-page' ||
+                  node.specialKind === 'cast-list' ||
+                  node.specialKind === 'glossary' ||
+                  node.specialKind === 'index';
 
                 const docData = docsMap[node.id] ?? {
                   id: node.id,
@@ -949,6 +1150,52 @@ export function WritePage() {
                   notes: '',
                   updatedAt: node.updatedAt,
                 };
+
+                if (isSpecialAutoCard && node.type === 'doc') {
+                  return (
+                    <div key={node.id}>
+                      <section
+                        ref={(el) => {
+                          sectionRefs.current[node.id] = el;
+                        }}
+                        className={`continuous-section special-zone-section ${isActive ? 'is-active' : 'is-inactive'}`}
+                        onClick={() => setActiveId(node.id)}
+                      >
+                        {node.specialKind === 'title-page' && (
+                          <TitlePageCard
+                            project={project}
+                            node={node}
+                            onRefresh={refreshAll}
+                            onChangePageStart={handleChangePageStart}
+                          />
+                        )}
+                        {node.specialKind === 'toc' && (
+                          <TocPreviewCard
+                            project={project}
+                            node={node}
+                            activeTemplate={activeTemplate}
+                            onChangePageStart={handleChangePageStart}
+                            onSelectTarget={(dId) => scrollToAndActivate(dId, true)}
+                          />
+                        )}
+                        {node.specialKind === 'blank-page' && (
+                          <BlankPageCard node={node} onChangePageStart={handleChangePageStart} />
+                        )}
+                        {(node.specialKind === 'cast-list' ||
+                          node.specialKind === 'glossary' ||
+                          node.specialKind === 'index') && (
+                          <AutoEntitySectionCard
+                            project={project}
+                            node={node}
+                            entities={entities}
+                            onChangePageStart={handleChangePageStart}
+                          />
+                        )}
+                      </section>
+                      {showDividerAfter && renderDivider(node.id)}
+                    </div>
+                  );
+                }
 
                 if (viewMode === 'print') {
                   const sep =
@@ -1058,13 +1305,20 @@ export function WritePage() {
                           blockDisplayMode="seamless"
                           onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
                           blockUsage={blockUsage}
+                          entityUsage={entityUsage}
+                          orderedDocIds={orderedDocIds}
                           onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
                           onBlockUpdated={async () => {
                             await refreshAll();
                             setPreviewNonce((n) => n + 1);
                           }}
+                          onEntityUpdated={async () => {
+                            await refreshAll();
+                            setPreviewNonce((n) => n + 1);
+                          }}
                           pendingInsertBlock={pendingInsertBlock}
-                          fontFamily={project.settings.fontFamily}
+                          pendingInsertEntity={pendingInsertEntity}
+                          fontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
                           autoFocus={autoFocusEditor}
                           onChange={(json) => scheduleDocSave(node.id, json)}
                         />
@@ -1084,7 +1338,7 @@ export function WritePage() {
                             )
                           }
                           onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                          fontFamily={project.settings.fontFamily}
+                          fontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
                         />
                       )}
                     </section>
@@ -1150,7 +1404,9 @@ export function WritePage() {
                       data-drop-doc-id={node.id}
                       data-drop-doc-title={node.title}
                       onDragOver={(e) => {
-                        if (!hasExternalFiles(e.dataTransfer) && !isBlockDrag(e.dataTransfer)) return;
+                        if (!hasExternalFiles(e.dataTransfer) && !isBlockDrag(e.dataTransfer) && !isEntityDrag(e.dataTransfer)) {
+                          return;
+                        }
                         e.preventDefault();
                         e.stopPropagation();
                         e.dataTransfer.dropEffect = 'copy';
@@ -1163,6 +1419,25 @@ export function WritePage() {
                       onDrop={(e) => {
                         if (e.defaultPrevented) {
                           setCanvasDropDocId(null);
+                          return;
+                        }
+                        if (isEntityDrag(e.dataTransfer)) {
+                          const raw = e.dataTransfer.getData('application/x-trithemius-entity');
+                          if (!raw) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setCanvasDropDocId(null);
+                          setCanvasDropAfterId(null);
+                          let entityId = raw;
+                          let variantId: string | undefined;
+                          try {
+                            const parsed = JSON.parse(raw) as { entityId?: string; variantId?: string };
+                            if (parsed.entityId) entityId = parsed.entityId;
+                            if (parsed.variantId) variantId = parsed.variantId;
+                          } catch {
+                            // ignore
+                          }
+                          void handleAppendEntityToDoc(node.id, entityId, variantId);
                           return;
                         }
                         if (isBlockDrag(e.dataTransfer)) {
@@ -1242,27 +1517,39 @@ export function WritePage() {
                       ) : (
                         <>
                           <div className="doc-role-bar" onClick={(e) => e.stopPropagation()}>
-                            <span className="badge">{roleLabelText(effectiveRole)}</span>
-                            <select
-                              className="inline-role-select"
-                              aria-label={`Compile role for ${node.title}`}
-                              value={node.compileRole ?? 'auto'}
-                              onChange={(e) => handleChangeRole(node, e.target.value as SectionRole)}
-                            >
-                              {ROLE_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                            <label className="inline-pagebreak-toggle" title="Start on a new page in PDF/EPUB">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(node.pageBreakBefore)}
-                                onChange={(e) => handleTogglePageBreak(node, e.target.checked)}
+                            {zone !== 'body' && kindMeta ? (
+                              <>
+                                <span className="badge badge-primary">{kindMeta.label}</span>
+                                {kindMeta.hint && (
+                                  <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{kindMeta.hint}</span>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <span className="badge">{roleLabelText(effectiveRole)}</span>
+                                <select
+                                  className="inline-role-select"
+                                  aria-label={`Compile role for ${node.title}`}
+                                  value={node.compileRole ?? 'auto'}
+                                  onChange={(e) => handleChangeRole(node, e.target.value as SectionRole)}
+                                >
+                                  {ROLE_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </>
+                            )}
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{t('write.pageStart')}:</span>
+                              <PageStartPillSelect
+                                value={node.pageStart}
+                                pageBreakBefore={node.pageBreakBefore}
+                                titlePrefix={node.title}
+                                onChange={(ps) => handleChangePageStart(node, ps)}
                               />
-                              Page break
-                            </label>
+                            </span>
                           </div>
                           <input
                             className="doc-title-input"
@@ -1287,13 +1574,20 @@ export function WritePage() {
                           blockDisplayMode={blockDisplayMode}
                           onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
                           blockUsage={blockUsage}
+                          entityUsage={entityUsage}
+                          orderedDocIds={orderedDocIds}
                           onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
                           onBlockUpdated={async () => {
                             await refreshAll();
                             setPreviewNonce((n) => n + 1);
                           }}
+                          onEntityUpdated={async () => {
+                            await refreshAll();
+                            setPreviewNonce((n) => n + 1);
+                          }}
                           pendingInsertBlock={pendingInsertBlock}
-                          fontFamily={project.settings.fontFamily}
+                          pendingInsertEntity={pendingInsertEntity}
+                          fontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
                           autoFocus={autoFocusEditor}
                           onChange={(json) => scheduleDocSave(node.id, json)}
                         />
@@ -1313,7 +1607,7 @@ export function WritePage() {
                             )
                           }
                           onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
-                          fontFamily={project.settings.fontFamily}
+                          fontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
                         />
                       )}
                     </section>
@@ -1373,50 +1667,49 @@ export function WritePage() {
         </main>
 
         {(() => {
-          const hasStructure = dockState.structure === 'right';
-          const hasBlocks = dockState.blocks === 'right';
-          if (!hasStructure && !hasBlocks) return null;
-          const shownPanel: PanelKey =
-            hasStructure && hasBlocks ? rightTab : hasStructure ? 'structure' : 'blocks';
+          const panelTitle = (p: PanelKey) =>
+            p === 'structure'
+              ? 'Structure'
+              : p === 'blocks'
+              ? `Blocks (${blocks.length})`
+              : `Entities (${entities.length})`;
+          const visiblePanels: PanelKey[] = (['structure', 'blocks', 'entities'] as PanelKey[]).filter(
+            (p) => dockState[p] === 'right'
+          );
+          if (visiblePanels.length === 0) return null;
+          const shownPanel: PanelKey = visiblePanels.includes(rightTab) ? rightTab : visiblePanels[0];
           return (
             <aside className="structure-sidebar is-right-dock">
               <div className="dock-header-bar">
-                {hasStructure && hasBlocks ? (
-                  <div className="sidebar-tabs" style={{ flex: 1, borderBottom: 'none' }}>
-                    <button
-                      type="button"
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData('application/x-trithemius-panel', 'structure');
-                        e.dataTransfer.effectAllowed = 'move';
-                        setDraggingPanel('structure');
-                      }}
-                      onDragEnd={() => {
-                        setDraggingPanel(null);
-                        setHoverSnapSide(null);
-                      }}
-                      className={`sidebar-tab-btn ${shownPanel === 'structure' ? 'active' : ''}`}
-                      onClick={() => setRightTab('structure')}
-                    >
-                      <GripVertical size={11} style={{ opacity: 0.5 }} /> Structure
-                    </button>
-                    <button
-                      type="button"
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData('application/x-trithemius-panel', 'blocks');
-                        e.dataTransfer.effectAllowed = 'move';
-                        setDraggingPanel('blocks');
-                      }}
-                      onDragEnd={() => {
-                        setDraggingPanel(null);
-                        setHoverSnapSide(null);
-                      }}
-                      className={`sidebar-tab-btn ${shownPanel === 'blocks' ? 'active' : ''}`}
-                      onClick={() => setRightTab('blocks')}
-                    >
-                      <GripVertical size={11} style={{ opacity: 0.5 }} /> Blocks ({blocks.length})
-                    </button>
+                {visiblePanels.length > 1 ? (
+                  <div
+                    className="sidebar-tabs"
+                    style={{
+                      flex: 1,
+                      borderBottom: 'none',
+                      gridTemplateColumns: `repeat(${visiblePanels.length}, 1fr)`,
+                    }}
+                  >
+                    {visiblePanels.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-trithemius-panel', p);
+                          e.dataTransfer.effectAllowed = 'move';
+                          setDraggingPanel(p);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingPanel(null);
+                          setHoverSnapSide(null);
+                        }}
+                        className={`sidebar-tab-btn ${shownPanel === p ? 'active' : ''}`}
+                        onClick={() => setRightTab(p)}
+                      >
+                        <GripVertical size={11} style={{ opacity: 0.5 }} /> {panelTitle(p)}
+                      </button>
+                    ))}
                   </div>
                 ) : (
                   <div
@@ -1434,7 +1727,7 @@ export function WritePage() {
                     title="Drag to snap this panel to left or right"
                   >
                     <GripVertical size={13} style={{ opacity: 0.55 }} />
-                    {shownPanel === 'structure' ? 'Structure' : `Blocks (${blocks.length})`}
+                    {panelTitle(shownPanel)}
                   </div>
                 )}
 
@@ -1442,7 +1735,7 @@ export function WritePage() {
                   <button
                     type="button"
                     className="sidebar-action-btn"
-                    title={`Snap ${shownPanel === 'structure' ? 'Structure' : 'Blocks'} to left side`}
+                    title={`Snap ${panelTitle(shownPanel)} to left side`}
                     onClick={() => movePanel(shownPanel, 'left')}
                   >
                     <PanelLeft size={13} />
@@ -1450,7 +1743,7 @@ export function WritePage() {
                   <button
                     type="button"
                     className="sidebar-action-btn"
-                    title={`Hide ${shownPanel === 'structure' ? 'Structure' : 'Blocks'} panel`}
+                    title={`Hide ${panelTitle(shownPanel)} panel`}
                     onClick={() => movePanel(shownPanel, 'hidden')}
                   >
                     <X size={13} />
@@ -1462,18 +1755,27 @@ export function WritePage() {
                 <StructureSidebar
                   embedded
                   projectId={project.id}
+                  project={project}
+                  frontMatter={project.frontMatter}
                   binder={project.binder}
+                  backMatter={project.backMatter}
                   activeNodeId={effectiveActiveId}
                   totalWords={totalWords}
                   activeTemplate={activeTemplate}
                   onSelectNode={(node) => scrollToAndActivate(node.id, node.type === 'doc')}
                   onInsertAfter={handleInsertAfter}
                   onInsertInside={handleInsertInside}
+                  onCreateZoneNode={handleCreateZoneNode}
+                  onInsertItem={handleInsertItem}
+                  onTrashNode={handleTrashNode}
+                  onApplyFrontPreset={handleApplyFrontPreset}
                   onChangeRole={handleChangeRole}
+                  onChangePageStart={handleChangePageStart}
                   onReorderBinder={handleReorderBinder}
+                  onReorderZones={handleReorderZones}
                   onDropFiles={handleDropImport}
                 />
-              ) : (
+              ) : shownPanel === 'blocks' ? (
                 <BlocksSidebarPanel
                   projectId={project.id}
                   blocks={blocks}
@@ -1482,6 +1784,19 @@ export function WritePage() {
                   activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
                   dockSide="right"
                   onInsertBlock={handleInsertBlockIntoActive}
+                  onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+                  onRefresh={refreshAll}
+                />
+              ) : (
+                <EntitiesSidebarPanel
+                  projectId={project.id}
+                  entities={entities}
+                  blocks={blocks}
+                  entityUsage={entityUsage}
+                  activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId}
+                  orderedDocIds={orderedDocIds}
+                  dockSide="right"
+                  onInsertEntity={handleInsertEntityIntoActive}
                   onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
                   onRefresh={refreshAll}
                 />
@@ -1496,6 +1811,9 @@ export function WritePage() {
             templateId={project.settings.defaultTemplateId || 'kdp-paperback-6x9'}
             activeNodeId={effectiveActiveId ?? undefined}
             includeToc={project.settings.includeToc ?? true}
+            includeCastList={project.settings.includeCastList ?? false}
+            includeGlossary={project.settings.includeGlossary ?? false}
+            includeIndex={project.settings.includeIndex ?? false}
             exportDate={project.settings.exportDate}
             refreshTrigger={previewNonce}
             defaultScope="chapter"
@@ -1522,13 +1840,21 @@ export function WritePage() {
                   const panelKey = (e.dataTransfer.getData('application/x-trithemius-panel') || draggingPanel) as PanelKey | null;
                   setDraggingPanel(null);
                   setHoverSnapSide(null);
-                  if (panelKey === 'structure' || panelKey === 'blocks') {
+                  if (panelKey === 'structure' || panelKey === 'blocks' || panelKey === 'entities') {
                     e.preventDefault();
                     movePanel(panelKey, edge);
                   }
                 }}
               >
-                <span>Snap {draggingPanel === 'structure' ? 'Structure' : 'Blocks'} {edge}</span>
+                <span>
+                  Snap{' '}
+                  {draggingPanel === 'structure'
+                    ? 'Structure'
+                    : draggingPanel === 'blocks'
+                    ? 'Blocks'
+                    : 'Entities'}{' '}
+                  {edge}
+                </span>
               </div>
             ))}
           </>

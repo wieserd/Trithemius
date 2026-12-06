@@ -2,9 +2,11 @@ import {
   ContinuationSeparator,
   PagePreset,
   PublishingTemplate,
+  RenderMode,
   ResolvedSectionRole,
 } from '../types.js';
 import { VALID_RESOLVED_ROLES, VALID_SEPARATORS } from './sectionRoles.js';
+import { normalizeBookDesign } from './bookPresets.js';
 
 export const TRIM_PRESETS: Record<
   Exclude<PagePreset, 'custom'>,
@@ -51,12 +53,23 @@ export function normalizePublishingTemplate(
   const rawTopDocRole = raw.chapters?.defaultTopLevelDocRole;
   const rawNestedDocRole = raw.chapters?.defaultNestedDocRole;
   const rawSep = raw.chapters?.continuationSeparator;
+  const renderMode: RenderMode = raw.renderMode === 'html' ? 'html' : 'latex';
 
   return {
     schemaVersion: 1,
     id: String(raw.id || 'custom-template'),
     name: String(raw.name || 'Custom Template'),
     description: String(raw.description || ''),
+    renderMode,
+    design: normalizeBookDesign(raw.design),
+    ...(raw.customHtml && (raw.customHtml.html || raw.customHtml.css)
+      ? {
+          customHtml: {
+            ...(raw.customHtml.html ? { html: String(raw.customHtml.html) } : {}),
+            ...(raw.customHtml.css ? { css: String(raw.customHtml.css) } : {}),
+          },
+        }
+      : {}),
     page: {
       preset,
       width: Number(raw.page?.width ?? presetSpec.width),
@@ -131,11 +144,25 @@ export function normalizePublishingTemplate(
   };
 }
 
+function texHex(hex: string | undefined, fallback: string): string {
+  const clean = (hex ?? '').trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) return clean.toUpperCase();
+  return fallback;
+}
+
+function texSafeInline(str: string): string {
+  return str
+    .replace(/\\/g, '')
+    .replace(/[{}#$%&_^~]/g, '')
+    .trim();
+}
+
 export function generateMainTexFromTemplate(tpl: PublishingTemplate): string {
   if (tpl.advanced.overrideMainTex?.trim()) {
     return tpl.advanced.overrideMainTex;
   }
 
+  const design = normalizeBookDesign(tpl.design);
   const isBook = tpl.chapters.topLevelHeading === 'chapter';
   const docClass = isBook ? 'book' : 'article';
   const basePt = tpl.typography.fontSizePt <= 10.2 ? '10pt' : tpl.typography.fontSizePt >= 11.6 ? '12pt' : '11pt';
@@ -159,14 +186,16 @@ export function generateMainTexFromTemplate(tpl: PublishingTemplate): string {
     `\\usepackage[paperwidth=${paperW},paperheight=${paperH},inner=${mInner},outer=${mOuter},top=${mTop},bottom=${mBottom}]{geometry}`,
   ];
 
+  const bodyFont = tpl.typography.bodyFont.trim() || 'Baskerville';
+  const headingFont = (tpl.typography.headingFont || bodyFont).trim() || bodyFont;
+
   if (tpl.advanced.engine !== 'pdflatex') {
     lines.push('\\usepackage{fontspec}');
-    const bodyFont = tpl.typography.bodyFont.trim();
-    if (bodyFont) {
-      lines.push(`\\setmainfont{${bodyFont}}`);
-    }
+    lines.push(`\\setmainfont{${bodyFont}}`);
+    lines.push(`\\newfontfamily\\trithHeadingFont{${headingFont}}`);
   } else {
     lines.push('\\usepackage[T1]{fontenc}');
+    lines.push('\\newcommand{\\trithHeadingFont}{}');
   }
 
   const babelLangMap: Record<string, string> = {
@@ -180,8 +209,21 @@ export function generateMainTexFromTemplate(tpl: PublishingTemplate): string {
   lines.push('\\usepackage{fancyhdr}');
   lines.push('\\usepackage{titlesec}');
   lines.push('\\usepackage{ragged2e}');
+  lines.push('\\usepackage{xcolor}');
+  lines.push('\\usepackage{graphicx}');
+  lines.push('\\usepackage{framed}');
+  if (design.chapterOpener.dropCap) {
+    lines.push('\\usepackage{lettrine}');
+  }
   lines.push('\\usepackage[normalem]{ulem}');
   lines.push('\\usepackage[hidelinks]{hyperref}');
+  lines.push('');
+
+  // Book color palette
+  lines.push(`\\definecolor{trithText}{HTML}{${texHex(design.colors.text, '1E1B18')}}`);
+  lines.push(`\\definecolor{trithHead}{HTML}{${texHex(design.colors.heading, '1E1B18')}}`);
+  lines.push(`\\definecolor{trithAccent}{HTML}{${texHex(design.colors.accent, '7A5C3E')}}`);
+  lines.push('\\colorlet{shadecolor}{trithAccent!8!white}');
   lines.push('');
 
   // Typography & paragraph rhythm
@@ -193,7 +235,9 @@ export function generateMainTexFromTemplate(tpl: PublishingTemplate): string {
 
   if (Math.abs(tpl.typography.fontSizePt - parseInt(basePt, 10)) > 0.15) {
     const leading = (tpl.typography.fontSizePt * 1.2).toFixed(2);
-    lines.push(`\\AtBeginDocument{\\fontsize{${tpl.typography.fontSizePt}pt}{${leading}pt}\\selectfont}`);
+    lines.push(`\\AtBeginDocument{\\fontsize{${tpl.typography.fontSizePt}pt}{${leading}pt}\\selectfont\\color{trithText}}`);
+  } else {
+    lines.push('\\AtBeginDocument{\\color{trithText}}');
   }
 
   if (!tpl.chapters.showNumbers) {
@@ -204,9 +248,71 @@ export function generateMainTexFromTemplate(tpl: PublishingTemplate): string {
   const texTocDepth = isBook ? tocDepthSetting - 1 : tocDepthSetting;
   lines.push(`\\setcounter{tocdepth}{${texTocDepth}}`);
 
+  // Chapter opener styling
+  const co = design.chapterOpener;
+  const coSize = Math.max(14, co.sizePt || 22);
+  const coLead = (coSize * 1.18).toFixed(1);
+  const coAlignCmd = co.align === 'center' ? '\\centering' : co.align === 'right' ? '\\raggedleft' : '\\raggedright';
+  const coCaseCmd = co.uppercase ? '\\MakeUppercase' : co.smallCaps ? '\\scshape' : '';
+  const coOrn = texSafeInline(co.ornament || '* * *');
+
   if (isBook) {
     const drop = Math.max(0, tpl.chapters.dropSpaceMm || 0);
+    if (co.style === 'centered-ornament') {
+      lines.push(
+        `\\titleformat{\\chapter}[display]{\\trithHeadingFont\\centering\\color{trithHead}}{\\small\\color{trithAccent}${tpl.chapters.showNumbers ? '\\thechapter' : coOrn}}{6pt}{\\fontsize{${coSize}pt}{${coLead}pt}\\selectfont${co.smallCaps ? '\\scshape' : ''}${co.uppercase ? '\\MakeUppercase' : ''}}[\\vspace{6pt}\\small\\color{trithAccent}${coOrn}]`
+      );
+    } else if (co.style === 'big-number') {
+      lines.push(
+        `\\titleformat{\\chapter}[display]{\\trithHeadingFont${coAlignCmd}\\color{trithHead}}{${tpl.chapters.showNumbers ? '\\fontsize{44pt}{46pt}\\selectfont\\bfseries\\color{trithAccent}\\thechapter' : ''}}{4pt}{\\fontsize{${coSize}pt}{${coLead}pt}\\selectfont\\bfseries${coCaseCmd}}`
+      );
+    } else if (co.style === 'editorial-rule') {
+      lines.push(
+        `\\titleformat{\\chapter}[display]{\\trithHeadingFont${coAlignCmd}\\color{trithHead}}{${tpl.chapters.showNumbers ? '\\small\\scshape\\color{trithAccent}\\chaptername\\ \\thechapter' : ''}}{4pt}{\\fontsize{${coSize}pt}{${coLead}pt}\\selectfont\\bfseries${coCaseCmd}}[{\\color{trithAccent}\\vspace{5pt}\\titlerule[0.8pt]}]`
+      );
+    } else if (co.style === 'modern-sans') {
+      lines.push(
+        `\\titleformat{\\chapter}[hang]{\\trithHeadingFont${coAlignCmd}\\fontsize{${coSize}pt}{${coLead}pt}\\selectfont\\bfseries\\color{trithHead}${coCaseCmd}}{${tpl.chapters.showNumbers ? '{\\color{trithAccent}\\thechapter}\\hspace{0.5em}' : ''}}{0pt}{}`
+      );
+    } else {
+      lines.push(
+        `\\titleformat{\\chapter}[display]{\\trithHeadingFont${coAlignCmd}\\color{trithHead}}{${tpl.chapters.showNumbers ? '\\large\\color{trithAccent}\\chaptername\\ \\thechapter' : ''}}{8pt}{\\fontsize{${coSize}pt}{${coLead}pt}\\selectfont\\bfseries${coCaseCmd}}`
+      );
+    }
     lines.push(`\\titlespacing*{\\chapter}{0pt}{${drop}mm}{12mm}`);
+  }
+
+  // H1, H2, H3 styling
+  const hd = design.headings;
+  const hdWeight = `${hd.bold ? '\\bfseries' : '\\normalfont'}${hd.italic ? '\\itshape' : ''}${hd.uppercase ? '\\scshape' : ''}`;
+  const hdRule = hd.underlineRule ? '[{\\color{trithAccent}\\vspace{2pt}\\titlerule[0.4pt]}]' : '';
+  const numSep = tpl.chapters.showNumbers ? '\\thesection\\hspace{0.5em}' : '';
+  const subNumSep = tpl.chapters.showNumbers ? '\\thesubsection\\hspace{0.5em}' : '';
+  const s1 = Math.max(11, hd.h1SizePt || 16);
+  const s2 = Math.max(10, hd.h2SizePt || 13.5);
+  const s3 = Math.max(9.5, hd.h3SizePt || 11.5);
+
+  lines.push(
+    `\\titleformat{\\section}{\\trithHeadingFont\\fontsize{${s1}pt}{${(s1 * 1.22).toFixed(1)}pt}\\selectfont${hdWeight}\\color{trithHead}}{${numSep}}{0pt}{}${hdRule}`
+  );
+  lines.push(
+    `\\titleformat{\\subsection}{\\trithHeadingFont\\fontsize{${s2}pt}{${(s2 * 1.22).toFixed(1)}pt}\\selectfont${hdWeight}\\color{trithHead}}{${subNumSep}}{0pt}{}`
+  );
+  lines.push(
+    `\\titleformat{\\subsubsection}{\\trithHeadingFont\\fontsize{${s3}pt}{${(s3 * 1.22).toFixed(1)}pt}\\selectfont${hdWeight}\\color{trithHead}}{}{0pt}{}`
+  );
+
+  // Quote style
+  if (design.quotes.style === 'accent-bar') {
+    lines.push(
+      '\\renewenvironment{quote}{\\def\\FrameCommand{\\hspace{0.8em}{\\color{trithAccent}\\vrule width 2.2pt}\\hspace{0.9em}}\\MakeFramed{\\advance\\hsize-\\width\\FrameRestore}\\noindent\\itshape}{\\endMakeFramed}'
+    );
+  } else if (design.quotes.style === 'tinted-box') {
+    lines.push('\\renewenvironment{quote}{\\begin{shaded}\\noindent\\itshape}{\\end{shaded}}');
+  } else {
+    lines.push(
+      '\\renewenvironment{quote}{\\list{}{\\rightmargin\\leftmargin}\\item\\relax\\itshape}{\\endlist}'
+    );
   }
 
   // Running headers & page numbers
@@ -239,8 +345,32 @@ export function generateMainTexFromTemplate(tpl: PublishingTemplate): string {
   }
 
   if (tpl.runningFurniture.suppressOnChapterPages) {
-    lines.push('\\fancypagestyle{plain}{\\fancyhf{}\\renewcommand{\\headrulewidth}{0pt}}');
+    if (pn === 'bottom-center') {
+      lines.push('\\fancypagestyle{plain}{\\fancyhf{}\\renewcommand{\\headrulewidth}{0pt}\\fancyfoot[C]{\\small\\thepage}}');
+    } else if (pn === 'bottom-outer') {
+      lines.push(
+        `\\fancypagestyle{plain}{\\fancyhf{}\\renewcommand{\\headrulewidth}{0pt}${
+          tpl.page.twoSided ? '\\fancyfoot[LE,RO]{\\small\\thepage}' : '\\fancyfoot[R]{\\small\\thepage}'
+        }}`
+      );
+    } else {
+      lines.push('\\fancypagestyle{plain}{\\fancyhf{}\\renewcommand{\\headrulewidth}{0pt}}');
+    }
   }
+
+  lines.push('');
+  lines.push('\\makeatletter');
+  lines.push('\\def\\cleardoublepage{\\clearpage\\if@twoside \\ifodd\\c@page\\else');
+  lines.push('  \\hbox{}\\thispagestyle{empty}\\newpage\\if@twocolumn\\hbox{}\\newpage\\fi\\fi\\fi}');
+  lines.push('\\newcommand{\\trithClearOddPage}{\\clearpage\\ifodd\\value{page}\\else\\hbox{}\\thispagestyle{empty}\\clearpage\\fi}');
+  lines.push('\\newcommand{\\trithClearEvenPage}{\\clearpage\\ifodd\\value{page}\\hbox{}\\thispagestyle{empty}\\clearpage\\fi}');
+  lines.push('\\newcommand{\\trithBlankPage}{\\clearpage\\hbox{}\\thispagestyle{empty}\\clearpage}');
+  lines.push('\\newcommand{\\trithOpenRight}{\\@ifundefined{@openrighttrue}{}{\\@openrighttrue}}');
+  lines.push('\\newcommand{\\trithOpenAny}{\\@ifundefined{@openrightfalse}{}{\\@openrightfalse}}');
+  lines.push('\\let\\ps@trithSavedPlain\\ps@plain');
+  lines.push('\\newcommand{\\trithHideFrontNumbers}{\\let\\ps@plain\\ps@empty\\pagestyle{empty}}');
+  lines.push('\\newcommand{\\trithRestoreBodyNumbers}{\\let\\ps@plain\\ps@trithSavedPlain\\pagestyle{fancy}}');
+  lines.push('\\makeatother');
 
   if (tpl.advanced.customLatexPreamble.trim()) {
     lines.push('');
@@ -253,12 +383,8 @@ export function generateMainTexFromTemplate(tpl: PublishingTemplate): string {
   lines.push('\\date{%%TRITHEMIUS_DATE%%}');
   lines.push('');
   lines.push('\\begin{document}');
-  if (isBook) lines.push('\\frontmatter');
-  lines.push('\\maketitle');
-  if (tpl.typography.textAlign === 'left') {
-    lines.push('\\RaggedRight');
-  }
-  if (isBook) lines.push('\\mainmatter');
+  lines.push('%%TRITHEMIUS_FRONTMATTER%%');
+  lines.push('%%TRITHEMIUS_BODY_TRANSITION%%');
   lines.push('%%TRITHEMIUS_BODY%%');
   lines.push('\\end{document}');
   lines.push('');

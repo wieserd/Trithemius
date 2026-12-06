@@ -17,6 +17,9 @@ interface PrintPreviewPaneProps {
   templateOverride?: PublishingTemplate;
   activeNodeId?: string;
   includeToc?: boolean;
+  includeCastList?: boolean;
+  includeGlossary?: boolean;
+  includeIndex?: boolean;
   exportDate?: string;
   refreshTrigger: number;
   defaultScope?: 'chapter' | 'full';
@@ -30,6 +33,9 @@ export function PrintPreviewPane({
   templateOverride,
   activeNodeId,
   includeToc = false,
+  includeCastList = false,
+  includeGlossary = false,
+  includeIndex = false,
   exportDate,
   refreshTrigger,
   defaultScope = 'full',
@@ -60,6 +66,9 @@ export function PrintPreviewPane({
         scope: effectiveScope,
         activeNodeId: effectiveScope === 'chapter' ? activeNodeId : undefined,
         includeToc: effectiveScope === 'full' ? includeToc : false,
+        includeCastList: effectiveScope === 'full' ? includeCastList : false,
+        includeGlossary: effectiveScope === 'full' ? includeGlossary : false,
+        includeIndex: effectiveScope === 'full' ? includeIndex : false,
         date: exportDate?.trim() || undefined,
       });
       if (seq === reqSeq.current) {
@@ -74,7 +83,18 @@ export function PrintPreviewPane({
         setCompiling(false);
       }
     }
-  }, [projectId, templateId, templateOverride, effectiveScope, activeNodeId, includeToc, exportDate]);
+  }, [
+    projectId,
+    templateId,
+    templateOverride,
+    effectiveScope,
+    activeNodeId,
+    includeToc,
+    includeCastList,
+    includeGlossary,
+    includeIndex,
+    exportDate,
+  ]);
 
   // Initial mount compile & scope switches
   useEffect(() => {

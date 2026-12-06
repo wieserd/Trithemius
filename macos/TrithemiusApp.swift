@@ -233,6 +233,7 @@ final class TrithemiusWindowController: NSObject, WKUIDelegate, WKNavigationDele
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     private var windows: [TrithemiusWindowController] = []
+    private var settingsWindowController: TrithemiusWindowController?
     private var serverProcess: Process?
     private var serverStdinPipe: Pipe?
     private var serverURL: URL?
@@ -515,6 +516,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     @objc private func menuRevealProjects() { revealSubfolder(named: "projects") }
     @objc private func menuRevealTemplates() { revealSubfolder(named: "templates") }
 
+    @objc private func menuShowAbout() {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let credits = NSAttributedString(
+            string: "Calm multi-window writing studio\n2027 Created by Daniel Wieser",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 12),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraph
+            ]
+        )
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "Trithemius",
+            .applicationVersion: "1.0.0",
+            .version: "1",
+            .credits: credits
+        ])
+    }
+
+    private func activeProjectId() -> String? {
+        let keyWin = NSApp.keyWindow
+        let candidateControllers: [TrithemiusWindowController] = {
+            if let current = windows.first(where: { $0.window === keyWin }) {
+                return [current] + windows.filter { $0 !== current }
+            }
+            return windows
+        }()
+        for wc in candidateControllers {
+            if let path = wc.webView.url?.path {
+                let parts = path.split(separator: "/").map(String.init)
+                if let idx = parts.firstIndex(of: "project"), idx + 1 < parts.count {
+                    return parts[idx + 1]
+                }
+            }
+        }
+        return nil
+    }
+
+    private func openActiveProjectRoute(_ routeSuffix: String, title: String, width: Double = 1140, height: Double = 780) {
+        guard let projectId = activeProjectId(), let baseUrl = serverURL else {
+            let alert = NSAlert()
+            alert.messageText = "No Active Project"
+            alert.informativeText = "Open a project first to access Project Settings, Design Studio, or Templates."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return
+        }
+        let targetString = "\(baseUrl.absoluteString)project/\(projectId)/\(routeSuffix)"
+        guard let targetUrl = URL(string: targetString) else { return }
+        let frame = NSRect(x: 190, y: 130, width: width, height: height)
+        let wc = createWindow(frame: frame, title: title)
+        wc.window.center()
+        wc.webView.load(URLRequest(url: targetUrl))
+    }
+
+    @objc private func menuProjectSettings() {
+        openActiveProjectRoute("export", title: "Project Settings — Export & Metadata")
+    }
+
+    @objc private func menuProjectDesignStudio() {
+        openActiveProjectRoute("design", title: "Project Design Studio", width: 1240, height: 820)
+    }
+
+    @objc private func menuProjectTemplates() {
+        openActiveProjectRoute("export?tab=layout", title: "Project Templates & Page Setup")
+    }
+
+    @objc private func menuProjectStructure() {
+        openActiveProjectRoute("structure", title: "Structure & Organizer")
+    }
+
+    @objc private func menuProjectEntities() {
+        openActiveProjectRoute("entities", title: "Entities & Story Bible")
+    }
+
+    @objc private func menuProjectBlocks() {
+        openActiveProjectRoute("blocks", title: "Reusable Blocks")
+    }
+
+    @objc private func menuProjectAddons() {
+        openActiveProjectRoute("addons", title: "Project Addons & Extensions")
+    }
+
+    @objc private func menuOpenSettings() {
+        if let existing = settingsWindowController, existing.window.isVisible || windows.contains(where: { $0 === existing }) {
+            existing.window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        guard let baseUrl = serverURL else { return }
+        let settingsUrl = baseUrl.appendingPathComponent("settings")
+        let frame = NSRect(x: 0, y: 0, width: 680, height: 600)
+        let wc = createWindow(frame: frame, title: "Trithemius Settings")
+        wc.window.center()
+        wc.webView.load(URLRequest(url: settingsUrl))
+        self.settingsWindowController = wc
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     private func setupMenuBar() {
         let mainMenu = NSMenu()
 
@@ -522,7 +622,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Trithemius", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let aboutItem = appMenu.addItem(withTitle: "About Trithemius", action: #selector(menuShowAbout), keyEquivalent: "")
+        aboutItem.target = self
+        appMenu.addItem(.separator())
+        let settingsItem = appMenu.addItem(withTitle: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Open in Web Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "B")
         appMenu.addItem(withTitle: "Reveal Addons Folder", action: #selector(menuRevealAddons), keyEquivalent: "")
@@ -552,6 +656,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
+
+        // Project Menu
+        let projectItem = NSMenuItem()
+        mainMenu.addItem(projectItem)
+        let projectMenu = NSMenu(title: "Project")
+        let projSettingsItem = projectMenu.addItem(withTitle: "Project Settings…", action: #selector(menuProjectSettings), keyEquivalent: ",")
+        projSettingsItem.keyEquivalentModifierMask = [.command, .shift]
+        projSettingsItem.target = self
+        let designItem = projectMenu.addItem(withTitle: "Design Studio…", action: #selector(menuProjectDesignStudio), keyEquivalent: "D")
+        designItem.target = self
+        let tplItem = projectMenu.addItem(withTitle: "Templates & Page Setup…", action: #selector(menuProjectTemplates), keyEquivalent: "T")
+        tplItem.target = self
+        projectMenu.addItem(.separator())
+        let structItem = projectMenu.addItem(withTitle: "Structure & Organizer…", action: #selector(menuProjectStructure), keyEquivalent: "")
+        structItem.target = self
+        let entItem = projectMenu.addItem(withTitle: "Entities & Variables…", action: #selector(menuProjectEntities), keyEquivalent: "")
+        entItem.target = self
+        let blkItem = projectMenu.addItem(withTitle: "Reusable Blocks…", action: #selector(menuProjectBlocks), keyEquivalent: "")
+        blkItem.target = self
+        let addonItem = projectMenu.addItem(withTitle: "Addons & Extensions…", action: #selector(menuProjectAddons), keyEquivalent: "")
+        addonItem.target = self
+        projectItem.submenu = projectMenu
 
         // Window Menu
         let winItem = NSMenuItem()

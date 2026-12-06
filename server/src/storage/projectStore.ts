@@ -2,24 +2,39 @@ import fs from 'fs/promises';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import {
+  AppSettings,
   BinderNode,
+  BookZone,
   ContentBlock,
   ContinuationSeparator,
   DocumentData,
   Entity,
+  EntityAttribute,
   EntityKind,
+  EntityMilestone,
+  EntityRelationship,
+  EntityVariant,
   NodeType,
+  PageStartRule,
   ProjectMeta,
   ProjectSummary,
   SectionRole,
+  SpecialPageKind,
   TipTapNode,
+  UiLanguage,
   UsageStat,
 } from '../types.js';
-import { VALID_SECTION_ROLES, VALID_SEPARATORS } from '../latex/sectionRoles.js';
+import {
+  VALID_PAGE_STARTS,
+  VALID_SECTION_ROLES,
+  VALID_SEPARATORS,
+  VALID_SPECIAL_KINDS,
+} from '../latex/sectionRoles.js';
 import {
   collectRefsInDoc,
   countWords,
   emptyDoc,
+  extractEntitySnippets,
   ResolveContext,
   tipTapToPlainText,
 } from '../convert/tiptapHtml.js';
@@ -38,6 +53,50 @@ export function getGlobalTemplatesDir(): string {
 
 export function getAddonsDir(): string {
   return process.env.TRITHEMIUS_ADDONS_DIR || path.join(getAppRoot(), 'addons');
+}
+
+const VALID_UI_LANGUAGES = new Set<UiLanguage>(['en', 'de', 'es', 'it', 'ru']);
+
+export function getDefaultAppSettings(): AppSettings {
+  return {
+    language: 'en',
+    uiDensity: 'comfortable',
+    editorFontSize: 'normal',
+    defaultEditorFont: 'serif',
+    defaultWriteView: 'continuous',
+  };
+}
+
+export function normalizeAppSettings(raw?: Partial<AppSettings> | null): AppSettings {
+  const def = getDefaultAppSettings();
+  return {
+    language: raw?.language && VALID_UI_LANGUAGES.has(raw.language) ? raw.language : def.language,
+    uiDensity: raw?.uiDensity === 'compact' ? 'compact' : def.uiDensity,
+    editorFontSize:
+      raw?.editorFontSize === 'small' || raw?.editorFontSize === 'large'
+        ? raw.editorFontSize
+        : def.editorFontSize,
+    defaultEditorFont:
+      raw?.defaultEditorFont === 'sans' || raw?.defaultEditorFont === 'mono'
+        ? raw.defaultEditorFont
+        : def.defaultEditorFont,
+    defaultWriteView:
+      raw?.defaultWriteView === 'single' || raw?.defaultWriteView === 'print'
+        ? raw.defaultWriteView
+        : def.defaultWriteView,
+  };
+}
+
+export async function loadAppSettings(): Promise<AppSettings> {
+  const saved = await readJsonSafe<Partial<AppSettings>>(path.join(getAppRoot(), 'app-settings.json'));
+  return normalizeAppSettings(saved);
+}
+
+export async function saveAppSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+  const current = await loadAppSettings();
+  const next = normalizeAppSettings({ ...current, ...patch });
+  await atomicWriteJson(path.join(getAppRoot(), 'app-settings.json'), next);
+  return next;
 }
 
 function slugify(title: string): string {
@@ -108,6 +167,45 @@ export function flattenBinderDocs(nodes: BinderNode[], onlyIncluded = false): Bi
   return out;
 }
 
+export function getZoneList(project: ProjectMeta, zone: BookZone): BinderNode[] {
+  if (zone === 'front') {
+    if (!project.frontMatter) project.frontMatter = [];
+    return project.frontMatter;
+  }
+  if (zone === 'back') {
+    if (!project.backMatter) project.backMatter = [];
+    return project.backMatter;
+  }
+  return project.binder;
+}
+
+export function allZoneTrees(project: ProjectMeta): Array<{ zone: BookZone; nodes: BinderNode[] }> {
+  return [
+    { zone: 'front', nodes: project.frontMatter ?? [] },
+    { zone: 'body', nodes: project.binder },
+    { zone: 'back', nodes: project.backMatter ?? [] },
+  ];
+}
+
+export function findNodeAcrossZones(
+  project: ProjectMeta,
+  nodeId: string
+): { node: BinderNode; zone: BookZone } | null {
+  for (const { zone, nodes } of allZoneTrees(project)) {
+    const found = findNode(nodes, nodeId);
+    if (found) return { node: found, zone };
+  }
+  return null;
+}
+
+export function flattenAllZoneDocs(project: ProjectMeta, onlyIncluded = false): BinderNode[] {
+  return [
+    ...flattenBinderDocs(project.frontMatter ?? [], onlyIncluded),
+    ...flattenBinderDocs(project.binder, onlyIncluded),
+    ...flattenBinderDocs(project.backMatter ?? [], onlyIncluded),
+  ];
+}
+
 export async function listProjects(): Promise<ProjectSummary[]> {
   const dir = getProjectsDir();
   await fs.mkdir(dir, { recursive: true });
@@ -125,7 +223,7 @@ export async function listProjects(): Promise<ProjectSummary[]> {
     const ctx = buildResolveContext(entities, blocks);
 
     let wordCount = 0;
-    const allDocNodes = flattenBinderDocs(project.binder, false);
+    const allDocNodes = flattenAllZoneDocs(project, false);
     for (const dn of allDocNodes) {
       const docData = docs.get(dn.id);
       if (docData) {
@@ -285,6 +383,7 @@ export async function createBinderNode(
   input: {
     title: string;
     type: NodeType;
+    zone?: BookZone;
     parentId?: string | null;
     afterNodeId?: string | null;
     beforeNodeId?: string | null;
@@ -293,6 +392,8 @@ export async function createBinderNode(
     notes?: string;
     includeInCompile?: boolean;
     compileRole?: SectionRole;
+    specialKind?: SpecialPageKind;
+    pageStart?: PageStartRule;
     pageBreakBefore?: boolean;
     separatorBefore?: 'auto' | ContinuationSeparator;
     scrivenerUuid?: string;
@@ -310,6 +411,12 @@ export async function createBinderNode(
     VALID_SEPARATORS.has(input.separatorBefore as ContinuationSeparator)
       ? input.separatorBefore
       : undefined;
+  const validKind =
+    input.specialKind && VALID_SPECIAL_KINDS.has(input.specialKind) ? input.specialKind : undefined;
+  const validPageStart =
+    input.pageStart && input.pageStart !== 'auto' && VALID_PAGE_STARTS.has(input.pageStart)
+      ? input.pageStart
+      : undefined;
 
   const node: BinderNode = {
     id: uuidv4(),
@@ -317,6 +424,8 @@ export async function createBinderNode(
     type: input.type,
     includeInCompile: input.includeInCompile ?? true,
     ...(validRole ? { compileRole: validRole } : {}),
+    ...(validKind ? { specialKind: validKind } : {}),
+    ...(validPageStart ? { pageStart: validPageStart } : {}),
     ...(input.pageBreakBefore ? { pageBreakBefore: true } : {}),
     ...(validSep ? { separatorBefore: validSep } : {}),
     createdAt: now,
@@ -327,31 +436,38 @@ export async function createBinderNode(
 
   if (input.afterNodeId) {
     let inserted = false;
-    walkBinder(project.binder, (target, parentList, index) => {
-      if (target.id === input.afterNodeId) {
-        parentList.splice(index + 1, 0, node);
-        inserted = true;
-        return true;
-      }
-    });
+    for (const { nodes } of allZoneTrees(project)) {
+      walkBinder(nodes, (target, parentList, index) => {
+        if (target.id === input.afterNodeId) {
+          parentList.splice(index + 1, 0, node);
+          inserted = true;
+          return true;
+        }
+      });
+      if (inserted) break;
+    }
     if (!inserted) throw new Error(`Reference node not found: ${input.afterNodeId}`);
   } else if (input.beforeNodeId) {
     let inserted = false;
-    walkBinder(project.binder, (target, parentList, index) => {
-      if (target.id === input.beforeNodeId) {
-        parentList.splice(index, 0, node);
-        inserted = true;
-        return true;
-      }
-    });
+    for (const { nodes } of allZoneTrees(project)) {
+      walkBinder(nodes, (target, parentList, index) => {
+        if (target.id === input.beforeNodeId) {
+          parentList.splice(index, 0, node);
+          inserted = true;
+          return true;
+        }
+      });
+      if (inserted) break;
+    }
     if (!inserted) throw new Error(`Reference node not found: ${input.beforeNodeId}`);
   } else if (input.parentId) {
-    const parent = findNode(project.binder, input.parentId);
-    if (!parent) throw new Error(`Parent node not found: ${input.parentId}`);
-    parent.children = parent.children ?? [];
-    parent.children.push(node);
+    const found = findNodeAcrossZones(project, input.parentId);
+    if (!found) throw new Error(`Parent node not found: ${input.parentId}`);
+    found.node.children = found.node.children ?? [];
+    found.node.children.push(node);
   } else {
-    project.binder.push(node);
+    const targetZone: BookZone = input.zone === 'front' || input.zone === 'back' ? input.zone : 'body';
+    getZoneList(project, targetZone).push(node);
   }
 
   await saveDoc(projectId, {
@@ -373,12 +489,15 @@ export async function updateBinderNode(
     title?: string;
     includeInCompile?: boolean;
     compileRole?: SectionRole;
+    specialKind?: SpecialPageKind | null;
+    pageStart?: PageStartRule;
     pageBreakBefore?: boolean;
     separatorBefore?: 'auto' | ContinuationSeparator;
   }
 ): Promise<ProjectMeta> {
   const project = await loadProject(projectId);
-  const node = findNode(project.binder, nodeId) ?? findNode(project.trash, nodeId);
+  const found = findNodeAcrossZones(project, nodeId);
+  const node = found?.node ?? findNode(project.trash, nodeId);
   if (!node) throw new Error(`Node not found: ${nodeId}`);
   if (patch.title !== undefined) node.title = patch.title.trim() || node.title;
   if (patch.includeInCompile !== undefined) node.includeInCompile = patch.includeInCompile;
@@ -387,6 +506,20 @@ export async function updateBinderNode(
       delete node.compileRole;
     } else if (VALID_SECTION_ROLES.has(patch.compileRole)) {
       node.compileRole = patch.compileRole;
+    }
+  }
+  if (patch.specialKind !== undefined) {
+    if (patch.specialKind === null) {
+      delete node.specialKind;
+    } else if (VALID_SPECIAL_KINDS.has(patch.specialKind)) {
+      node.specialKind = patch.specialKind;
+    }
+  }
+  if (patch.pageStart !== undefined) {
+    if (patch.pageStart === 'auto') {
+      delete node.pageStart;
+    } else if (VALID_PAGE_STARTS.has(patch.pageStart)) {
+      node.pageStart = patch.pageStart;
     }
   }
   if (patch.pageBreakBefore !== undefined) {
@@ -410,12 +543,15 @@ export async function updateBinderNode(
 export async function moveNodeToTrash(projectId: string, nodeId: string): Promise<ProjectMeta> {
   const project = await loadProject(projectId);
   let removed: BinderNode | null = null;
-  walkBinder(project.binder, (node, parentList, index) => {
-    if (node.id === nodeId) {
-      removed = parentList.splice(index, 1)[0];
-      return true;
-    }
-  });
+  for (const { nodes } of allZoneTrees(project)) {
+    walkBinder(nodes, (node, parentList, index) => {
+      if (node.id === nodeId) {
+        removed = parentList.splice(index, 1)[0];
+        return true;
+      }
+    });
+    if (removed) break;
+  }
   if (!removed) throw new Error(`Node not found in binder: ${nodeId}`);
   project.trash.push(removed);
   return saveProject(project);
@@ -441,6 +577,136 @@ export async function replaceBinder(projectId: string, binder: BinderNode[]): Pr
   return saveProject(project);
 }
 
+export async function replaceBookZones(
+  projectId: string,
+  zones: {
+    frontMatter?: BinderNode[];
+    binder?: BinderNode[];
+    backMatter?: BinderNode[];
+  }
+): Promise<ProjectMeta> {
+  const project = await loadProject(projectId);
+  if (Array.isArray(zones.frontMatter)) project.frontMatter = zones.frontMatter;
+  if (Array.isArray(zones.binder)) project.binder = zones.binder;
+  if (Array.isArray(zones.backMatter)) project.backMatter = zones.backMatter;
+  return saveProject(project);
+}
+
+export type FrontMatterPresetId = 'classic-literary' | 'compact-novel' | 'nonfiction';
+
+export async function applyFrontMatterPreset(
+  projectId: string,
+  presetId: FrontMatterPresetId,
+  options?: { replace?: boolean }
+): Promise<ProjectMeta> {
+  const project = await loadProject(projectId);
+  const now = new Date().toISOString();
+
+  type SpecItem = {
+    title: string;
+    specialKind: SpecialPageKind;
+    pageStart: PageStartRule;
+    starterText?: string;
+    italic?: boolean;
+  };
+
+  const specs: Record<FrontMatterPresetId, SpecItem[]> = {
+    'classic-literary': [
+      { title: 'Half-Title', specialKind: 'half-title', pageStart: 'odd' },
+      {
+        title: 'Synopsis',
+        specialKind: 'synopsis',
+        pageStart: 'next',
+        starterText: 'Brief introduction or series blurb printed on the verso of the half-title.',
+      },
+      { title: 'Title Page', specialKind: 'title-page', pageStart: 'odd' },
+      { title: 'Copyright', specialKind: 'copyright', pageStart: 'next' },
+      { title: 'Minor Title', specialKind: 'minor-title', pageStart: 'odd' },
+      { title: 'Dedication', specialKind: 'dedication', pageStart: 'next', starterText: 'For …', italic: true },
+      { title: 'Table of Contents', specialKind: 'toc', pageStart: 'odd' },
+      {
+        title: 'Epigraph',
+        specialKind: 'epigraph',
+        pageStart: 'next',
+        starterText: 'Every true order begins by giving each part its rightful place.',
+        italic: true,
+      },
+      { title: 'Blank Page', specialKind: 'blank-page', pageStart: 'next' },
+    ],
+    'compact-novel': [
+      { title: 'Half-Title', specialKind: 'half-title', pageStart: 'odd' },
+      { title: 'Title Page', specialKind: 'title-page', pageStart: 'odd' },
+      { title: 'Copyright', specialKind: 'copyright', pageStart: 'next' },
+      { title: 'Dedication', specialKind: 'dedication', pageStart: 'odd', starterText: 'For …', italic: true },
+    ],
+    nonfiction: [
+      { title: 'Title Page', specialKind: 'title-page', pageStart: 'odd' },
+      { title: 'Copyright', specialKind: 'copyright', pageStart: 'next' },
+      {
+        title: 'Foreword',
+        specialKind: 'foreword',
+        pageStart: 'odd',
+        starterText: 'Author foreword …',
+      },
+      { title: 'Table of Contents', specialKind: 'toc', pageStart: 'odd' },
+    ],
+  };
+
+  const chosen = specs[presetId] ?? specs['classic-literary'];
+  const createdNodes: BinderNode[] = [];
+  for (const spec of chosen) {
+    const id = uuidv4();
+    createdNodes.push({
+      id,
+      title: spec.title,
+      type: 'doc',
+      includeInCompile: true,
+      compileRole: 'frontmatter',
+      specialKind: spec.specialKind,
+      pageStart: spec.pageStart,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const docNode: TipTapNode = spec.starterText
+      ? {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: spec.starterText,
+                  ...(spec.italic ? { marks: [{ type: 'italic' }] } : {}),
+                },
+              ],
+            },
+          ],
+        }
+      : emptyDoc();
+    await saveDoc(projectId, {
+      id,
+      doc: docNode,
+      synopsis: '',
+      notes: '',
+      updatedAt: now,
+    });
+  }
+
+  project.frontMatter = options?.replace === false ? [...(project.frontMatter ?? []), ...createdNodes] : createdNodes;
+
+  if (!project.settings.pagination) {
+    project.settings.pagination = {
+      numberingMode: 'continuous-hidden',
+      bodyStartOn: 'odd',
+      chapterStartOn: 'odd',
+      partStartOn: 'odd',
+    };
+  }
+
+  return saveProject(project);
+}
+
 export async function batchUpdateBinderRole(
   projectId: string,
   nodeIds: string[],
@@ -452,15 +718,17 @@ export async function batchUpdateBinderRole(
   const project = await loadProject(projectId);
   const targets = new Set(nodeIds);
   const now = new Date().toISOString();
-  walkBinder(project.binder, (node) => {
-    if (!targets.has(node.id)) return;
-    if (compileRole === 'auto') {
-      delete node.compileRole;
-    } else {
-      node.compileRole = compileRole;
-    }
-    node.updatedAt = now;
-  });
+  for (const { nodes } of allZoneTrees(project)) {
+    walkBinder(nodes, (node) => {
+      if (!targets.has(node.id)) return;
+      if (compileRole === 'auto') {
+        delete node.compileRole;
+      } else {
+        node.compileRole = compileRole;
+      }
+      node.updatedAt = now;
+    });
+  }
   return saveProject(project);
 }
 
@@ -479,29 +747,104 @@ export async function upsertEntity(
     id?: string;
     name: string;
     kind: EntityKind;
+    folder?: string;
+    shortDescription?: string;
     aliases?: string[];
+    variants?: EntityVariant[];
+    attributes?: EntityAttribute[];
+    relationships?: EntityRelationship[];
+    milestones?: EntityMilestone[];
+    portraitFile?: string;
+    includeInCastList?: boolean;
+    includeInIndex?: boolean;
     notes?: string;
     color?: string;
   }
 ): Promise<Entity> {
   const list = await loadEntities(projectId);
+  const sanitizeVariants = (items?: EntityVariant[]) =>
+    (items ?? [])
+      .map((v) => ({
+        id: String(v.id || uuidv4()),
+        label: String(v.label ?? '').trim(),
+        value: String(v.value ?? '').trim(),
+      }))
+      .filter((v) => v.label || v.value);
+  const sanitizeAttributes = (items?: EntityAttribute[]) =>
+    (items ?? [])
+      .map((a) => ({ key: String(a.key ?? '').trim(), value: String(a.value ?? '').trim() }))
+      .filter((a) => a.key || a.value);
+  const sanitizeRelationships = (items?: EntityRelationship[]) =>
+    (items ?? [])
+      .map((r) => ({
+        id: String(r.id || uuidv4()),
+        targetEntityId: String(r.targetEntityId ?? '').trim(),
+        label: String(r.label ?? '').trim(),
+        ...(r.notes && r.notes.trim() ? { notes: r.notes.trim() } : {}),
+      }))
+      .filter((r) => r.targetEntityId && r.label);
+  const sanitizeMilestones = (items?: EntityMilestone[]) =>
+    (items ?? [])
+      .map((m) => ({
+        id: String(m.id || uuidv4()),
+        docId: String(m.docId ?? '').trim(),
+        summary: String(m.summary ?? '').trim(),
+      }))
+      .filter((m) => m.docId && m.summary);
+
   if (input.id) {
     const existing = list.find((e) => e.id === input.id);
     if (existing) {
-      existing.name = input.name.trim() || existing.name;
-      existing.kind = input.kind;
-      if (input.aliases !== undefined) existing.aliases = input.aliases;
+      if (input.name !== undefined) existing.name = input.name.trim() || existing.name;
+      if (input.kind !== undefined) existing.kind = input.kind;
+      if (input.folder !== undefined) {
+        const cleanFolder = input.folder.trim();
+        if (cleanFolder) existing.folder = cleanFolder;
+        else delete existing.folder;
+      }
+      if (input.shortDescription !== undefined) {
+        const cleanDesc = input.shortDescription.trim();
+        if (cleanDesc) existing.shortDescription = cleanDesc;
+        else delete existing.shortDescription;
+      }
+      if (input.aliases !== undefined) {
+        existing.aliases = input.aliases.map((a) => String(a).trim()).filter(Boolean);
+      }
+      if (input.variants !== undefined) existing.variants = sanitizeVariants(input.variants);
+      if (input.attributes !== undefined) existing.attributes = sanitizeAttributes(input.attributes);
+      if (input.relationships !== undefined) existing.relationships = sanitizeRelationships(input.relationships);
+      if (input.milestones !== undefined) existing.milestones = sanitizeMilestones(input.milestones);
+      if (input.portraitFile !== undefined) {
+        const cleanPortrait = input.portraitFile.trim();
+        if (cleanPortrait) existing.portraitFile = cleanPortrait;
+        else delete existing.portraitFile;
+      }
+      if (input.includeInCastList !== undefined) existing.includeInCastList = Boolean(input.includeInCastList);
+      if (input.includeInIndex !== undefined) existing.includeInIndex = Boolean(input.includeInIndex);
       if (input.notes !== undefined) existing.notes = input.notes;
       if (input.color !== undefined) existing.color = input.color;
       await saveEntities(projectId, list);
       return existing;
     }
   }
+
+  const cleanFolder = input.folder?.trim() ?? '';
+  const cleanDesc = input.shortDescription?.trim() ?? '';
+  const cleanPortrait = input.portraitFile?.trim() ?? '';
   const created: Entity = {
     id: input.id || uuidv4(),
     name: input.name.trim() || 'Unnamed Entity',
     kind: input.kind || 'character',
-    aliases: input.aliases ?? [],
+    ...(cleanFolder ? { folder: cleanFolder } : {}),
+    ...(cleanDesc ? { shortDescription: cleanDesc } : {}),
+    aliases: (input.aliases ?? []).map((a) => String(a).trim()).filter(Boolean),
+    ...(input.variants ? { variants: sanitizeVariants(input.variants) } : {}),
+    ...(input.attributes ? { attributes: sanitizeAttributes(input.attributes) } : {}),
+    ...(input.relationships ? { relationships: sanitizeRelationships(input.relationships) } : {}),
+    ...(input.milestones ? { milestones: sanitizeMilestones(input.milestones) } : {}),
+    ...(cleanPortrait ? { portraitFile: cleanPortrait } : {}),
+    ...(input.includeInCastList !== undefined ? { includeInCastList: Boolean(input.includeInCastList) } : {}),
+    ...(input.includeInIndex !== undefined ? { includeInIndex: Boolean(input.includeInIndex) } : {}),
     notes: input.notes ?? '',
     color: input.color ?? '#2F5D8A',
   };
@@ -510,8 +853,119 @@ export async function upsertEntity(
   return created;
 }
 
+export function getEntityAssetsDir(projectId: string): string {
+  return path.join(getProjectDir(projectId), 'assets', 'entities');
+}
+
+const ALLOWED_PORTRAIT_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+export async function saveEntityPortrait(
+  projectId: string,
+  entityId: string,
+  originalName: string,
+  buffer: Buffer
+): Promise<Entity> {
+  const list = await loadEntities(projectId);
+  const existing = list.find((e) => e.id === entityId);
+  if (!existing) {
+    throw new Error(`Entity not found: ${entityId}`);
+  }
+  const ext = path.extname(originalName).toLowerCase() || '.png';
+  if (!ALLOWED_PORTRAIT_EXTS.has(ext)) {
+    throw new Error(`Unsupported portrait image format: ${ext}`);
+  }
+
+  const dir = getEntityAssetsDir(projectId);
+  await fs.mkdir(dir, { recursive: true });
+
+  if (existing.portraitFile && /^[a-zA-Z0-9._-]+$/.test(existing.portraitFile)) {
+    await fs.rm(path.join(dir, existing.portraitFile), { force: true });
+  }
+
+  const filename = `${uuidv4()}${ext}`;
+  await fs.writeFile(path.join(dir, filename), buffer);
+  existing.portraitFile = filename;
+  await saveEntities(projectId, list);
+  return existing;
+}
+
+export async function clearEntityPortrait(projectId: string, entityId: string): Promise<Entity> {
+  const list = await loadEntities(projectId);
+  const existing = list.find((e) => e.id === entityId);
+  if (!existing) {
+    throw new Error(`Entity not found: ${entityId}`);
+  }
+  if (existing.portraitFile && /^[a-zA-Z0-9._-]+$/.test(existing.portraitFile)) {
+    await fs.rm(path.join(getEntityAssetsDir(projectId), existing.portraitFile), { force: true });
+  }
+  delete existing.portraitFile;
+  await saveEntities(projectId, list);
+  return existing;
+}
+
+export function getEntityPortraitPath(projectId: string, filename: string): string {
+  if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
+    throw new Error('Invalid asset filename');
+  }
+  return path.join(getEntityAssetsDir(projectId), filename);
+}
+
+export function getBookAssetsDir(projectId: string): string {
+  return path.join(getProjectDir(projectId), 'assets', 'book');
+}
+
+export async function saveProjectTitleImage(
+  projectId: string,
+  originalName: string,
+  buffer: Buffer
+): Promise<ProjectMeta> {
+  const project = await loadProject(projectId);
+  const ext = path.extname(originalName).toLowerCase() || '.png';
+  if (!ALLOWED_PORTRAIT_EXTS.has(ext)) {
+    throw new Error(`Unsupported title image format: ${ext}`);
+  }
+  const dir = getBookAssetsDir(projectId);
+  await fs.mkdir(dir, { recursive: true });
+
+  const prevFile = project.settings.bookMeta?.titleImageFile;
+  if (prevFile && /^[a-zA-Z0-9._-]+$/.test(prevFile)) {
+    await fs.rm(path.join(dir, prevFile), { force: true });
+  }
+
+  const filename = `title-${uuidv4()}${ext}`;
+  await fs.writeFile(path.join(dir, filename), buffer);
+  project.settings.bookMeta = {
+    ...(project.settings.bookMeta ?? {}),
+    titleImageFile: filename,
+  };
+  return saveProject(project);
+}
+
+export async function clearProjectTitleImage(projectId: string): Promise<ProjectMeta> {
+  const project = await loadProject(projectId);
+  const prevFile = project.settings.bookMeta?.titleImageFile;
+  if (prevFile && /^[a-zA-Z0-9._-]+$/.test(prevFile)) {
+    await fs.rm(path.join(getBookAssetsDir(projectId), prevFile), { force: true });
+  }
+  if (project.settings.bookMeta) {
+    delete project.settings.bookMeta.titleImageFile;
+  }
+  return saveProject(project);
+}
+
+export function getBookAssetPath(projectId: string, filename: string): string {
+  if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
+    throw new Error('Invalid asset filename');
+  }
+  return path.join(getBookAssetsDir(projectId), filename);
+}
+
 export async function deleteEntity(projectId: string, entityId: string): Promise<void> {
   const list = await loadEntities(projectId);
+  const target = list.find((e) => e.id === entityId);
+  if (target?.portraitFile && /^[a-zA-Z0-9._-]+$/.test(target.portraitFile)) {
+    await fs.rm(path.join(getEntityAssetsDir(projectId), target.portraitFile), { force: true });
+  }
   const filtered = list.filter((e) => e.id !== entityId);
   await saveEntities(projectId, filtered);
 }
@@ -568,11 +1022,13 @@ export async function convertBinderNodeToBlock(
 ): Promise<{ project: ProjectMeta; block: ContentBlock; insertedIntoDocId: string | null }> {
   const project = await loadProject(projectId);
   const flatDocs: BinderNode[] = [];
-  walkBinder(project.binder, (node) => {
-    if (node.type === 'doc' || node.id === nodeId) {
-      flatDocs.push(node);
-    }
-  });
+  for (const { nodes } of allZoneTrees(project)) {
+    walkBinder(nodes, (node) => {
+      if (node.type === 'doc' || node.id === nodeId) {
+        flatDocs.push(node);
+      }
+    });
+  }
 
   const targetIdx = flatDocs.findIndex((n) => n.id === nodeId);
   if (targetIdx < 0) {
@@ -613,12 +1069,17 @@ export async function convertBinderNodeToBlock(
     insertedIntoDocId = prevDocNode.id;
   }
 
-  walkBinder(project.binder, (node, parentList, index) => {
-    if (node.id === nodeId) {
-      parentList.splice(index, 1);
-      return true;
-    }
-  });
+  for (const { nodes } of allZoneTrees(project)) {
+    let removed = false;
+    walkBinder(nodes, (node, parentList, index) => {
+      if (node.id === nodeId) {
+        parentList.splice(index, 1);
+        removed = true;
+        return true;
+      }
+    });
+    if (removed) break;
+  }
   const savedProject = await saveProject(project);
   return { project: savedProject, block, insertedIntoDocId };
 }
@@ -636,7 +1097,9 @@ export async function computeUsageStats(projectId: string): Promise<{
 }> {
   const project = await loadProject(projectId);
   const docs = await loadAllDocs(projectId);
+  const entities = await loadEntities(projectId);
   const blocks = await loadBlocks(projectId);
+  const resolveCtx = buildResolveContext(entities, blocks);
 
   const entityUsage: Record<string, UsageStat> = {};
   const blockUsage: Record<string, UsageStat> = {};
@@ -649,7 +1112,8 @@ export async function computeUsageStats(projectId: string): Promise<{
   const recordRef = (
     map: Record<string, UsageStat>,
     refId: string,
-    owner: { docId: string; title: string; path: string; isDoc: boolean }
+    owner: { docId: string; title: string; path: string; isDoc: boolean },
+    snippets?: string[]
   ) => {
     const stat = ensureStat(map, refId);
     stat.count++;
@@ -666,6 +1130,7 @@ export async function computeUsageStats(projectId: string): Promise<{
           title: owner.title,
           path: owner.path,
           count: 1,
+          ...(snippets && snippets.length > 0 ? { snippets } : {}),
         });
       }
     }
@@ -678,13 +1143,16 @@ export async function computeUsageStats(projectId: string): Promise<{
         const doc = docs.get(node.id);
         if (doc) {
           const { entityIds, blockIds } = collectRefsInDoc(doc.doc);
+          const snippetMap = entityIds.length > 0 ? extractEntitySnippets(doc.doc, resolveCtx) : null;
           const owner = {
             docId: node.id,
             title: node.title,
             path: nextTrail.join(' > '),
             isDoc: true,
           };
-          for (const eid of entityIds) recordRef(entityUsage, eid, owner);
+          for (const eid of entityIds) {
+            recordRef(entityUsage, eid, owner, snippetMap?.get(eid));
+          }
           for (const bid of blockIds) recordRef(blockUsage, bid, owner);
         }
       }
@@ -694,7 +1162,9 @@ export async function computeUsageStats(projectId: string): Promise<{
     }
   };
 
+  walkWithTrail(project.frontMatter ?? [], ['Front Matter']);
   walkWithTrail(project.binder, []);
+  walkWithTrail(project.backMatter ?? [], ['Back Matter']);
 
   for (const blk of blocks) {
     const { entityIds, blockIds } = collectRefsInDoc(blk.doc);
@@ -718,7 +1188,7 @@ export async function searchProject(projectId: string, query: string): Promise<
 
   const results: Array<{ id: string; kind: 'doc' | 'entity' | 'block'; title: string; snippet: string }> = [];
 
-  for (const node of flattenBinderDocs(project.binder, false)) {
+  for (const node of flattenAllZoneDocs(project, false)) {
     const doc = docs.get(node.id);
     const text = doc ? tipTapToPlainText(doc.doc, ctx) : '';
     if (!q || node.title.toLowerCase().includes(q) || text.toLowerCase().includes(q)) {
@@ -730,8 +1200,24 @@ export async function searchProject(projectId: string, query: string): Promise<
   }
 
   for (const ent of entities) {
-    if (!q || ent.name.toLowerCase().includes(q) || ent.notes.toLowerCase().includes(q)) {
-      results.push({ id: ent.id, kind: 'entity', title: ent.name, snippet: `${ent.kind} — ${ent.notes.slice(0, 80)}` });
+    const haystack = [
+      ent.name,
+      ent.shortDescription ?? '',
+      ent.folder ?? '',
+      ent.notes,
+      ...ent.aliases,
+      ...(ent.variants ?? []).map((v) => `${v.label} ${v.value}`),
+      ...(ent.attributes ?? []).map((a) => `${a.key} ${a.value}`),
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!q || haystack.includes(q)) {
+      results.push({
+        id: ent.id,
+        kind: 'entity',
+        title: ent.name,
+        snippet: `${ent.kind} — ${ent.shortDescription || ent.notes.slice(0, 80)}`,
+      });
     }
   }
 

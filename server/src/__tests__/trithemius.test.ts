@@ -16,16 +16,26 @@ process.env.TRITHEMIUS_PROJECTS_DIR = path.join(testRoot, 'projects');
 process.env.TRITHEMIUS_TEMPLATES_DIR = path.join(testRoot, 'templates');
 
 const {
+  applyFrontMatterPreset,
   createProject,
   createBinderNode,
   updateBinderNode,
   batchUpdateBinderRole,
   loadProject,
+  saveProject,
   loadAllDocs,
+  loadAppSettings,
   loadDoc,
+  moveNodeToTrash,
+  saveAppSettings,
+  saveProjectTitleImage,
+  getBookAssetPath,
   saveDoc,
   upsertEntity,
   loadEntities,
+  saveEntityPortrait,
+  clearEntityPortrait,
+  getEntityPortraitPath,
   saveBlock,
   loadBlocks,
   convertBinderNodeToBlock,
@@ -33,14 +43,19 @@ const {
   buildResolveContext,
 } = await import('../storage/projectStore.js');
 const { tipTapToHtml, tipTapToPlainText } = await import('../convert/tiptapHtml.js');
+const { scanUnlinkedEntityMentions, linkUnlinkedEntityMentions } = await import('../convert/entityMentions.js');
 const {
   ensureStarterTemplates,
   exportTemplateJson,
   exportTemplateZip,
+  importHtmlDesignUpload,
   importTemplateJson,
   importTemplateZip,
   loadTemplate,
+  saveTemplate,
 } = await import('../latex/templates.js');
+const { BOOK_DESIGN_PRESETS } = await import('../latex/bookPresets.js');
+const { serializeProjectToPrintHtml, compileHtmlToPdfNative } = await import('../print/htmlPrintEngine.js');
 const { escapeLatex, serializeProjectToLatex } = await import('../latex/serializer.js');
 const { compileLatexToPdf, resolveBinary } = await import('../latex/compiler.js');
 const { createPdfPreview, renderPreviewPagePng, cleanupAllPreviews } = await import('../latex/previewService.js');
@@ -882,4 +897,614 @@ test('13. Modular Content Blocks: folders, multi-call usage locations, convertBi
     .map((e) => e.getData().toString('utf-8'))
     .join('\n');
   assert.equal((xhtml.match(/Reusable principle defined once\./g) ?? []).length, 3);
+});
+
+test('14. Rich Entities: variants, attributes, relationships, milestones, portraits, snippets, and unlinked mention linking', async () => {
+  const proj = await createProject({ title: 'Story Bible Studio', author: 'Daniel', withStarterDoc: false });
+  const { node: ch1 } = await createBinderNode(proj.id, { title: 'Chapter 1', type: 'doc' });
+  const { node: ch2 } = await createBinderNode(proj.id, { title: 'Chapter 2', type: 'doc' });
+
+  const library = await upsertEntity(proj.id, {
+    name: 'Oakhaven Library',
+    kind: 'place',
+    folder: 'Locations',
+    shortDescription: 'Ancient coastal archive built into basalt cliffs.',
+    attributes: [{ key: 'Region', value: 'Northern Coast' }],
+    includeInCastList: true,
+    notes: 'Contains the forbidden vault.',
+  });
+
+  const elena = await upsertEntity(proj.id, {
+    name: 'Elena',
+    kind: 'character',
+    folder: 'Main Cast',
+    shortDescription: 'Chief Archivist and reluctant investigator.',
+    aliases: ['The Archivist'],
+    variants: [
+      { id: 'var-full', label: 'Full Name', value: 'Dr. Elena Vance' },
+      { id: 'var-poss', label: 'Possessive', value: "Elena's" },
+    ],
+    attributes: [
+      { key: 'Role', value: 'Protagonist' },
+      { key: 'Motivation', value: 'Uncover the missing ledger' },
+    ],
+    relationships: [
+      { id: 'rel-1', targetEntityId: library.id, label: 'works in' },
+    ],
+    milestones: [
+      { id: 'ms-1', docId: ch1.id, summary: 'Discovers torn cipher in cellar.' },
+      { id: 'ms-2', docId: ch2.id, summary: 'Breaks into the upper gallery.' },
+    ],
+    includeInCastList: true,
+    includeInIndex: true,
+    notes: 'Always carries a brass magnifying glass.',
+  });
+
+  // Portrait upload, serve path, and clear
+  const fakePng = Buffer.from('89504e470d0a1a0a', 'hex');
+  const withPortrait = await saveEntityPortrait(proj.id, elena.id, 'elena.png', fakePng);
+  assert.ok(withPortrait.portraitFile?.endsWith('.png'));
+  const portraitDiskPath = getEntityPortraitPath(proj.id, withPortrait.portraitFile!);
+  const diskBytes = await fs.readFile(portraitDiskPath);
+  assert.equal(diskBytes.toString('hex'), '89504e470d0a1a0a');
+
+  // Docs contain both a variant entityRef and plain-text unlinked mentions (preserving bold marks)
+  await saveDoc(proj.id, {
+    id: ch1.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'entityRef', attrs: { entityId: elena.id, label: elena.name, variantId: 'var-full' } },
+            { type: 'text', text: ' arrived early at ' },
+            { type: 'text', text: 'Oakhaven Library', marks: [{ type: 'bold' }] },
+            { type: 'text', text: ' while The Archivist locked the doors.' },
+          ],
+        },
+      ],
+    },
+  });
+
+  await saveDoc(proj.id, {
+    id: ch2.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Later that evening, Dr. Elena Vance returned alone.' },
+          ],
+        },
+      ],
+    },
+  });
+
+  // Verify usage snippets resolved variant label
+  const stats1 = await computeUsageStats(proj.id);
+  const elenaLocs = stats1.entityUsage[elena.id].locations;
+  assert.equal(elenaLocs.length, 1);
+  assert.ok(elenaLocs[0].snippets?.[0].includes('Dr. Elena Vance arrived early'));
+
+  // Verify unlinked mention scan finds Oakhaven Library (bold), The Archivist (alias), and Dr. Elena Vance (variant)
+  const scan = await scanUnlinkedEntityMentions(proj.id);
+  assert.equal(scan.totalMatches, 3);
+
+  const linkRes = await linkUnlinkedEntityMentions(proj.id);
+  assert.equal(linkRes.linkedCount, 3);
+  assert.deepEqual(linkRes.updatedDocIds.sort(), [ch1.id, ch2.id].sort());
+
+  // Re-scan should now find 0 unlinked mentions
+  const scanAfter = await scanUnlinkedEntityMentions(proj.id);
+  assert.equal(scanAfter.totalMatches, 0);
+
+  // Rename Elena once -> both plain name, alias link, and variant links stay bound
+  await upsertEntity(proj.id, {
+    id: elena.id,
+    name: 'Clara',
+    kind: 'character',
+    variants: [
+      { id: 'var-full', label: 'Full Name', value: 'Dr. Clara Vance' },
+    ],
+  });
+  const updatedEntities = await loadEntities(proj.id);
+  const updatedBlocks = await loadBlocks(proj.id);
+  const ctx = buildResolveContext(updatedEntities, updatedBlocks);
+  const ch1Doc = await loadDoc(proj.id, ch1.id);
+  const ch2Doc = await loadDoc(proj.id, ch2.id);
+  assert.ok(tipTapToPlainText(ch1Doc.doc, ctx).includes('Dr. Clara Vance arrived early'));
+  assert.ok(tipTapToPlainText(ch2Doc.doc, ctx).includes('Dr. Clara Vance returned alone'));
+
+  // Remove portrait cleanly
+  const cleared = await clearEntityPortrait(proj.id, elena.id);
+  assert.equal(cleared.portraitFile, undefined);
+});
+
+test('15. Export Cast List, Glossary, and Back-of-Book Index to PDF (XeLaTeX + makeindex) and EPUB 3', async () => {
+  await ensureStarterTemplates();
+  const proj = await createProject({ title: 'Indexed World', author: 'Daniel', withStarterDoc: false });
+  const { node: ch1 } = await createBinderNode(proj.id, { title: 'Opening', type: 'doc' });
+
+  const hero = await upsertEntity(proj.id, {
+    name: 'Maren Lind',
+    kind: 'character',
+    shortDescription: 'Navigator of the icebound fleet.',
+    includeInCastList: true,
+    includeInIndex: true,
+  });
+  const term = await upsertEntity(proj.id, {
+    name: 'Astrolabe',
+    kind: 'term',
+    shortDescription: 'Celestial brass measuring ring.',
+    attributes: [{ key: 'Pronunciation', value: 'AS-tro-layb' }],
+    includeInCastList: true,
+    includeInIndex: true,
+  });
+
+  await saveDoc(proj.id, {
+    id: ch1.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'entityRef', attrs: { entityId: hero.id, label: hero.name } },
+            { type: 'text', text: ' raised the ' },
+            { type: 'entityRef', attrs: { entityId: term.id, label: term.name } },
+            { type: 'text', text: ' toward the northern horizon.' },
+          ],
+        },
+      ],
+    },
+  });
+
+  const reloaded = await loadProject(proj.id);
+  const docs = await loadAllDocs(proj.id);
+  const entities = await loadEntities(proj.id);
+  const blocks = await loadBlocks(proj.id);
+  const { detail: tpl, dir } = await loadTemplate('kdp-paperback-6x9');
+
+  const tex = serializeProjectToLatex(reloaded, docs, entities, blocks, tpl, {
+    includeToc: true,
+    includeCastList: true,
+    includeGlossary: true,
+    includeIndex: true,
+  });
+
+  assert.ok(tex.includes('\\makeindex'));
+  assert.ok(tex.includes('\\index{Maren Lind}'));
+  assert.ok(tex.includes('\\index{Astrolabe}'));
+  assert.ok(tex.includes('\\chapter*{Cast of Characters}'));
+  assert.ok(tex.includes('\\chapter*{Glossary}'));
+  assert.ok(tex.includes('\\printindex'));
+
+  const { pdfBuffer } = await compileLatexToPdf(tex, tpl.engine, dir);
+  assert.equal(pdfBuffer.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  const { epubBuffer } = await compileProjectToEpub(reloaded, docs, entities, blocks, tpl, {
+    includeToc: true,
+    includeCastList: true,
+    includeGlossary: true,
+  });
+  const zip = new AdmZip(epubBuffer);
+  const xhtml = zip
+    .getEntries()
+    .filter((e) => e.entryName.endsWith('.xhtml') || e.entryName.endsWith('.html'))
+    .map((e) => e.getData().toString('utf-8'))
+    .join('\n');
+  assert.ok(xhtml.includes('Cast of Characters'));
+  assert.ok(xhtml.includes('Glossary'));
+  assert.ok(xhtml.includes('Celestial brass measuring ring.'));
+});
+
+test('16. Book Design Studio: Title page, Copyright page, Chapter Opener styles, Drop Caps & Quote styles in PDF & EPUB', async () => {
+  await ensureStarterTemplates();
+  const proj = await createProject({ title: 'The Clockwork Atlas', author: 'Daniel', withStarterDoc: false });
+  const { node: ch1 } = await createBinderNode(proj.id, { title: 'The First Meridian', type: 'doc' });
+
+  // Tiny 1x1 valid PNG buffer so XeLaTeX \includegraphics and Pandoc handle the asset cleanly
+  const png1x1 = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex'
+  );
+  const withImg = await saveProjectTitleImage(proj.id, 'crest.png', png1x1);
+  assert.ok(withImg.settings.bookMeta?.titleImageFile);
+  withImg.settings.bookMeta = {
+    ...withImg.settings.bookMeta,
+    subtitle: 'Notes on Latitude and Printing',
+    publisher: 'Trithemius Press',
+    edition: 'First Printing',
+    isbn: '978-0-00-000000-0',
+    includeCopyrightPage: true,
+    copyrightText: 'Copyright © 2026 Daniel. All rights reserved.',
+  };
+  const { saveProject } = await import('../storage/projectStore.js');
+  const savedProj = await saveProject(withImg);
+
+  await saveDoc(proj.id, {
+    id: ch1.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Before brass gears turned, navigators measured the horizon by stars.' }],
+        },
+        {
+          type: 'heading',
+          attrs: { level: 2 },
+          content: [{ type: 'text', text: 'Instruments of Paper' }],
+        },
+        {
+          type: 'blockquote',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'A book is a compass that outlives its maker.' }] },
+          ],
+        },
+      ],
+    },
+  });
+
+  const styledTpl = await saveTemplate({
+    name: 'Swiss Drop-Cap Custom',
+    projectId: proj.id,
+    design: {
+      ...BOOK_DESIGN_PRESETS[2].design,
+      chapterOpener: {
+        ...BOOK_DESIGN_PRESETS[2].design.chapterOpener,
+        dropCap: true,
+      },
+      quotes: { style: 'accent-bar' },
+    },
+    typography: {
+      bodyFont: 'Georgia',
+      headingFont: 'Helvetica Neue',
+      fontSizePt: 11,
+      lineSpacing: 1.3,
+      textAlign: 'left',
+      firstLineIndentEm: 0,
+      paragraphSpacingEm: 0.5,
+      language: 'en',
+    },
+  });
+
+  const docs = await loadAllDocs(proj.id);
+  const entities = await loadEntities(proj.id);
+  const blocks = await loadBlocks(proj.id);
+  const tex = serializeProjectToLatex(savedProj, docs, entities, blocks, styledTpl, { includeToc: true });
+
+  assert.ok(tex.includes('\\newfontfamily\\trithHeadingFont{Helvetica Neue}'));
+  assert.ok(tex.includes('Notes on Latitude and Printing'));
+  assert.ok(tex.includes('Trithemius Press'));
+  assert.ok(tex.includes('\\lettrine'));
+  assert.ok(tex.includes('Copyright © 2026 Daniel'));
+
+  const titleImgFile = savedProj.settings.bookMeta!.titleImageFile!;
+  const { pdfBuffer } = await compileLatexToPdf(tex, styledTpl.engine, undefined, {
+    extraAssets: [{ fileName: titleImgFile, sourcePath: getBookAssetPath(proj.id, titleImgFile) }],
+  });
+  assert.equal(pdfBuffer.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  const { epubBuffer } = await compileProjectToEpub(savedProj, docs, entities, blocks, styledTpl, { includeToc: true });
+  const zip = new AdmZip(epubBuffer);
+  const xhtml = zip
+    .getEntries()
+    .filter((e) => e.entryName.endsWith('.xhtml') || e.entryName.endsWith('.html'))
+    .map((e) => e.getData().toString('utf-8'))
+    .join('\n');
+  assert.ok(xhtml.includes('Notes on Latitude and Printing'));
+  assert.ok(xhtml.includes('Trithemius Press'));
+});
+
+test('17. HTML/CSS Design Upload (.css, .html, .zip) & Native WebKit Print PDF + Live Preview', async () => {
+  await ensureStarterTemplates();
+  const proj = await createProject({ title: 'HTML Print Book', author: 'Daniel', withStarterDoc: false });
+  const { node: ch1 } = await createBinderNode(proj.id, { title: 'Designing Print', type: 'doc' });
+  await saveDoc(proj.id, {
+    id: ch1.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Custom HTML and CSS designs print crisp pages.' }] },
+        { type: 'blockquote', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Form follows typography.' }] }] },
+      ],
+    },
+  });
+
+  // 1) Upload a .zip HTML+CSS+SVG bundle into the project
+  const zip = new AdmZip();
+  zip.addFile(
+    'theme/index.html',
+    Buffer.from(
+      `<!DOCTYPE html><html><head><meta charset="utf-8"><title>{{title}}</title></head><body>{{title_page}}<img src="ornament.svg" style="width:24px" /><main class="book-manuscript">{{body}}</main></body></html>`,
+      'utf-8'
+    )
+  );
+  zip.addFile(
+    'theme/style.css',
+    Buffer.from(`.book-title-page h1.book-title { color: #8c2d19; letter-spacing: 0.05em; }`, 'utf-8')
+  );
+  zip.addFile(
+    'theme/ornament.svg',
+    Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>`, 'utf-8')
+  );
+
+  const importedTpl = await importHtmlDesignUpload(zip.toBuffer(), 'custom-press.zip', {
+    projectId: proj.id,
+  });
+  assert.equal(importedTpl.renderMode, 'html');
+  assert.ok(importedTpl.customHtml?.html?.includes('ornament.svg'));
+  assert.ok(importedTpl.customHtml?.css?.includes('#8c2d19'));
+  assert.ok(importedTpl.assets.includes('ornament.svg'));
+
+  const reloaded = await loadProject(proj.id);
+  const docs = await loadAllDocs(proj.id);
+  const entities = await loadEntities(proj.id);
+  const blocks = await loadBlocks(proj.id);
+  const { detail, dir } = await loadTemplate(importedTpl.id, proj.id);
+
+  const renderedHtml = serializeProjectToPrintHtml(reloaded, docs, entities, blocks, detail, { includeToc: true });
+  assert.ok(renderedHtml.includes('Custom HTML and CSS designs print crisp pages.'));
+  assert.ok(renderedHtml.includes('--book-body-font'));
+
+  const { pdfBuffer } = await compileHtmlToPdfNative(renderedHtml, detail, dir);
+  assert.equal(pdfBuffer.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  // Verify live 2-page spread PNG preview works identically for HTML/CSS templates
+  const htmlPreview = await createPdfPreview({
+    project: reloaded,
+    docs,
+    entities,
+    blocks,
+    templateId: importedTpl.id,
+    scope: 'full',
+    includeToc: true,
+  });
+  assert.ok(htmlPreview.pageCount >= 1);
+  const png = await renderPreviewPagePng(htmlPreview.previewId, 1, 96);
+  assert.equal(png.subarray(0, 4).toString('hex'), '89504e47');
+});
+
+test('18. 3-Zone Book Structure: Separate Book Title, Classic Front Matter (hidden 1..8, body starts page 9), Recto/Verso, EPUB & App Settings', async () => {
+  await ensureStarterTemplates();
+
+  // Verify App Settings default to English ('en') and round-trip all 5 supported languages cleanly
+  const defaultApp = await loadAppSettings();
+  assert.equal(defaultApp.language, 'en');
+  const ruApp = await saveAppSettings({ language: 'ru', uiDensity: 'compact' });
+  assert.equal(ruApp.language, 'ru');
+  assert.equal(ruApp.uiDensity, 'compact');
+  await saveAppSettings({ language: 'en', uiDensity: 'comfortable' });
+
+  const proj = await createProject({
+    title: 'Internal_Draft_Workspace_X',
+    author: 'Elena Vance',
+    withStarterDoc: false,
+  });
+
+  // Apply classic literary 9-node Front Matter preset
+  const withPreset = await applyFrontMatterPreset(proj.id, 'classic-literary', { replace: true });
+  assert.equal(withPreset.frontMatter?.length, 9);
+  assert.deepEqual(
+    withPreset.frontMatter?.map((n) => n.specialKind),
+    ['half-title', 'synopsis', 'title-page', 'copyright', 'minor-title', 'dedication', 'toc', 'epigraph', 'blank-page']
+  );
+
+  // Set printed bookTitle distinct from internal project.title and adjust to 8-page Front Matter
+  withPreset.settings.bookMeta = {
+    bookTitle: 'The Glass Chronicle',
+    subtitle: 'Notes on Quiet Architecture',
+    publisher: 'Northern Press',
+    edition: 'First Edition',
+    includeCopyrightPage: true,
+  };
+  withPreset.settings.pagination = {
+    numberingMode: 'continuous-hidden',
+    bodyStartOn: 'odd',
+    chapterStartOn: 'odd',
+    partStartOn: 'odd',
+  };
+  const blankNode = withPreset.frontMatter!.find((n) => n.specialKind === 'blank-page')!;
+  blankNode.includeInCompile = false;
+  await saveProject(withPreset);
+
+  const { node: ch1 } = await createBinderNode(proj.id, {
+    title: 'The Calling',
+    type: 'doc',
+    zone: 'body',
+  });
+  await saveDoc(proj.id, {
+    id: ch1.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Opening of the manuscript body on page nine.' }] }],
+    },
+  });
+
+  const { node: ch2 } = await createBinderNode(proj.id, {
+    title: 'The Cloister',
+    type: 'doc',
+    zone: 'body',
+    pageStart: 'odd',
+  });
+  await saveDoc(proj.id, {
+    id: ch2.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Chapter two also begins on a right-hand odd page.' }] }],
+    },
+  });
+
+  const { node: epilogue } = await createBinderNode(proj.id, {
+    title: 'Afterword',
+    type: 'doc',
+    zone: 'back',
+    specialKind: 'afterword',
+    pageStart: 'odd',
+  });
+  await saveDoc(proj.id, {
+    id: epilogue.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Editorial note in back matter.' }] }],
+    },
+  });
+  await upsertEntity(proj.id, {
+    name: 'Clara Holm',
+    kind: 'character',
+    shortDescription: 'Archivist',
+    includeInCastList: true,
+  });
+  await createBinderNode(proj.id, {
+    title: 'Cast of Characters',
+    type: 'doc',
+    zone: 'back',
+    specialKind: 'cast-list',
+    pageStart: 'odd',
+  });
+
+  const reloaded = await loadProject(proj.id);
+  const docs = await loadAllDocs(proj.id);
+  const entities = await loadEntities(proj.id);
+  const blocks = await loadBlocks(proj.id);
+  const { detail: tpl, dir } = await loadTemplate('kdp-paperback-6x9');
+
+  const tex = serializeProjectToLatex(reloaded, docs, entities, blocks, tpl, { includeToc: true });
+  assert.ok(!tex.includes('Internal_Draft_Workspace_X'), 'Internal project name must not leak into LaTeX');
+  assert.ok(tex.includes('The Glass Chronicle'));
+  assert.equal((tex.match(/\\tableofcontents/g) ?? []).length, 1, 'Exactly one TOC from explicit Front Matter node');
+  assert.ok(tex.includes('\\trithHideFrontNumbers'));
+  assert.ok(tex.includes('\\trithRestoreBodyNumbers'));
+
+  const { pdfBuffer } = await compileLatexToPdf(tex, tpl.engine, dir, { passes: 2 });
+  assert.equal(pdfBuffer.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  const pdfTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'trith-test18-'));
+  try {
+    const pdfPath = path.join(pdfTmp, 'book.pdf');
+    await fs.writeFile(pdfPath, pdfBuffer);
+    const pdftotext = await resolveBinary('pdftotext');
+
+    const getPageText = async (p: number) => {
+      const { stdout } = await execFileAsync(pdftotext, ['-f', String(p), '-l', String(p), pdfPath, '-']);
+      return stdout.trim();
+    };
+
+    const fullText = (await execFileAsync(pdftotext, [pdfPath, '-'])).stdout;
+    assert.ok(!fullText.includes('Internal_Draft_Workspace_X'));
+    assert.ok(fullText.includes('The Glass Chronicle'));
+
+    // Pages 1..8 are silent Front Matter: none of them print standalone page numbers
+    for (let p = 1; p <= 8; p++) {
+      const lines = (await getPageText(p))
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      assert.ok(!lines.includes(String(p)), `Front matter page ${p} must not print page number ${p}`);
+    }
+
+    // Page 9 (odd): Start of Manuscript ("The Calling") with visible page number "9"
+    const p9 = await getPageText(9);
+    assert.ok(p9.includes('The Calling'), `Expected The Calling on page 9, got: ${p9}`);
+    const p9Lines = p9.split(/\r?\n/).map((l) => l.trim());
+    assert.ok(p9Lines.includes('9'), `Expected printed page number 9 on page 9, got lines: ${JSON.stringify(p9Lines)}`);
+
+    // Page 10 (even verso) is blank; Page 11 (odd) opens Chapter 2 ("The Cloister")
+    const p10 = await getPageText(10);
+    assert.equal(p10, '', `Expected blank verso on page 10 before odd-start Chapter 2, got: ${p10}`);
+    const p11 = await getPageText(11);
+    assert.ok(p11.includes('The Cloister'), `Expected The Cloister on odd page 11, got: ${p11}`);
+
+    // Restart-hidden mode: Manuscript starts visibly on page 1
+    reloaded.settings.pagination!.numberingMode = 'restart-hidden';
+    const restartTex = serializeProjectToLatex(reloaded, docs, entities, blocks, tpl, { includeToc: true });
+    const { pdfBuffer: restartPdf } = await compileLatexToPdf(restartTex, tpl.engine, dir, { passes: 2 });
+    const restartPdfPath = path.join(pdfTmp, 'restart.pdf');
+    await fs.writeFile(restartPdfPath, restartPdf);
+    const rp9 = (await execFileAsync(pdftotext, ['-f', '9', '-l', '9', restartPdfPath, '-'])).stdout.trim();
+    assert.ok(rp9.includes('The Calling'));
+    assert.ok(rp9.split(/\r?\n/).map((l) => l.trim()).includes('1'), 'Expected reset page 1 on body opener');
+
+    // Roman-front mode check
+    reloaded.settings.pagination!.numberingMode = 'roman-front';
+    const romanTex = serializeProjectToLatex(reloaded, docs, entities, blocks, tpl, { includeToc: true });
+    assert.ok(romanTex.includes('\\pagenumbering{roman}'));
+  } finally {
+    await fs.rm(pdfTmp, { recursive: true, force: true });
+  }
+
+  // Re-enable blank-page for HTML & EPUB verification (must be omitted in EPUB)
+  reloaded.settings.pagination!.numberingMode = 'continuous-hidden';
+  reloaded.frontMatter!.find((n) => n.specialKind === 'blank-page')!.includeInCompile = true;
+
+  const printHtml = serializeProjectToPrintHtml(reloaded, docs, entities, blocks, tpl);
+  assert.ok(!printHtml.includes('Internal_Draft_Workspace_X'));
+  assert.ok(printHtml.includes('The Glass Chronicle'));
+  assert.ok(printHtml.includes('book-half-title'));
+  assert.ok(printHtml.includes('book-dedication'));
+  assert.ok(printHtml.includes('book-blank-page'));
+
+  const { epubBuffer } = await compileProjectToEpub(reloaded, docs, entities, blocks, tpl);
+  const zip = new AdmZip(epubBuffer);
+  const xhtml = zip
+    .getEntries()
+    .filter((e) => e.entryName.endsWith('.xhtml') || e.entryName.endsWith('.html'))
+    .map((e) => e.getData().toString('utf-8'))
+    .join('\n');
+  assert.ok(!xhtml.includes('Internal_Draft_Workspace_X'));
+  assert.ok(xhtml.includes('The Glass Chronicle'));
+  assert.ok(xhtml.includes('Afterword'));
+  assert.ok(xhtml.includes('Clara Holm'));
+  assert.ok(!xhtml.includes('book-blank-page'), 'Blank print spacer pages must be skipped in EPUB');
+
+  // Insert blank-page inside body (Manuscript) and verify XeLaTeX/HTML/EPUB + Front Matter trash deletion
+  const { node: bodyBlank } = await createBinderNode(proj.id, {
+    title: 'Blank Page',
+    type: 'doc',
+    zone: 'body',
+    afterNodeId: ch1.id,
+    specialKind: 'blank-page',
+    pageStart: 'next',
+  });
+  const afterBlankProj = await loadProject(proj.id);
+  const bodyBlankTex = serializeProjectToLatex(afterBlankProj, await loadAllDocs(proj.id), entities, blocks, tpl);
+  assert.ok(bodyBlankTex.includes('\\trithBlankPage'));
+  const bodyBlankHtml = serializeProjectToPrintHtml(afterBlankProj, await loadAllDocs(proj.id), entities, blocks, tpl);
+  assert.ok(bodyBlankHtml.includes('book-blank-page'));
+
+  // Delete a Front Matter node and the body blank page cleanly into Trash
+  const synopsisNode = afterBlankProj.frontMatter!.find((n) => n.specialKind === 'synopsis')!;
+  await moveNodeToTrash(proj.id, synopsisNode.id);
+  const afterTrash = await moveNodeToTrash(proj.id, bodyBlank.id);
+  assert.ok(!afterTrash.frontMatter!.some((n) => n.id === synopsisNode.id));
+  assert.ok(!afterTrash.binder.some((n) => n.id === bodyBlank.id));
+  assert.ok(afterTrash.trash.some((n) => n.id === synopsisNode.id));
+  assert.ok(afterTrash.trash.some((n) => n.id === bodyBlank.id));
 });

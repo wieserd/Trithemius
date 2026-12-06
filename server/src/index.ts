@@ -1,14 +1,90 @@
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import multer from 'multer';
+import { execFile } from 'child_process';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
 
+const execFileAsync = promisify(execFile);
+
+const RECOMMENDED_SERIF = [
+  'Baskerville',
+  'Georgia',
+  'Palatino',
+  'Hoefler Text',
+  'Athelas',
+  'Iowan Old Style',
+  'Charter',
+  'Times New Roman',
+  'Cochin',
+  'Didot',
+];
+const RECOMMENDED_SANS = [
+  'Helvetica Neue',
+  'Avenir Next',
+  'Gill Sans',
+  'Optima',
+  'Futura',
+  'Arial',
+];
+const RECOMMENDED_MONO = ['Menlo', 'Courier New', 'American Typewriter'];
+
+let cachedSystemFonts: {
+  recommended: { serif: string[]; sans: string[]; mono: string[] };
+  system: string[];
+} | null = null;
+
+async function getSystemFonts() {
+  if (cachedSystemFonts) return cachedSystemFonts;
+  const installed = new Set<string>();
+  try {
+    const fcListBin = await fs
+      .access('/opt/homebrew/bin/fc-list')
+      .then(() => '/opt/homebrew/bin/fc-list')
+      .catch(() => 'fc-list');
+    const { stdout } = await execFileAsync(fcListBin, [':', 'family'], {
+      timeout: 5000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    for (const line of stdout.split(/\r?\n/)) {
+      for (const fam of line.split(',')) {
+        const clean = fam.trim();
+        if (clean && !clean.startsWith('.') && /^[A-Za-z0-9]/.test(clean)) {
+          installed.add(clean);
+        }
+      }
+    }
+  } catch {
+    // Fallback to curated list below if fc-list unavailable
+  }
+
+  const pickInstalled = (list: string[]) => {
+    if (installed.size === 0) return list;
+    const matched = list.filter((f) => installed.has(f));
+    return matched.length > 0 ? matched : list;
+  };
+
+  const serif = pickInstalled(RECOMMENDED_SERIF);
+  const sans = pickInstalled(RECOMMENDED_SANS);
+  const mono = pickInstalled(RECOMMENDED_MONO);
+  const recSet = new Set([...serif, ...sans, ...mono]);
+  const system = Array.from(installed)
+    .filter((f) => !recSet.has(f))
+    .sort((a, b) => a.localeCompare(b));
+
+  cachedSystemFonts = { recommended: { serif, sans, mono }, system };
+  return cachedSystemFonts;
+}
+
 import {
+  applyFrontMatterPreset,
   batchUpdateBinderRole,
+  clearEntityPortrait,
+  clearProjectTitleImage,
   computeUsageStats,
   convertBinderNodeToBlock,
   createBinderNode,
@@ -16,9 +92,13 @@ import {
   deleteBlock,
   deleteEntity,
   deleteProject,
+  FrontMatterPresetId,
   getAppRoot,
+  getBookAssetPath,
+  getEntityPortraitPath,
   listProjects,
   loadAllDocs,
+  loadAppSettings,
   loadBlock,
   loadBlocks,
   loadDoc,
@@ -26,14 +106,27 @@ import {
   loadProject,
   moveNodeToTrash,
   replaceBinder,
+  replaceBookZones,
   restoreNodeFromTrash,
+  saveAppSettings,
   saveBlock,
   saveDoc,
+  saveEntityPortrait,
   saveProject,
+  saveProjectTitleImage,
   searchProject,
   updateBinderNode,
   upsertEntity,
 } from './storage/projectStore.js';
+import {
+  linkUnlinkedEntityMentions,
+  scanUnlinkedEntityMentions,
+} from './convert/entityMentions.js';
+import {
+  compileHtmlToPdfNative,
+  getStarterHtmlDesignTemplate,
+  serializeProjectToPrintHtml,
+} from './print/htmlPrintEngine.js';
 import { broadcastProjectEvent, subscribeProjectEvents } from './events.js';
 import { listAddonsWithMeta, loadExternalAddons, runAddon, runAddonHook } from './addons/registry.js';
 import {
@@ -41,6 +134,7 @@ import {
   ensureStarterTemplates,
   exportTemplateJson,
   exportTemplateZip,
+  importHtmlDesignUpload,
   importTemplateJson,
   importTemplateZip,
   listTemplates,
@@ -48,8 +142,15 @@ import {
   saveTemplate,
 } from './latex/templates.js';
 import { serializeProjectToLatex } from './latex/serializer.js';
-import { VALID_SECTION_ROLES, VALID_SEPARATORS } from './latex/sectionRoles.js';
-import { ContinuationSeparator, SectionRole } from './types.js';
+import {
+  resolveBookTitle,
+  VALID_BOOK_ZONES,
+  VALID_PAGE_STARTS,
+  VALID_SECTION_ROLES,
+  VALID_SEPARATORS,
+  VALID_SPECIAL_KINDS,
+} from './latex/sectionRoles.js';
+import { BookZone, ContinuationSeparator, PageStartRule, SectionRole, SpecialPageKind } from './types.js';
 import { compileLatexToPdf } from './latex/compiler.js';
 import {
   createPdfPreview,
@@ -83,6 +184,30 @@ export function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'trithemius', version: '1.0.0' });
   });
+
+  // --- App / UI Settings (Global, non-project) ---
+  app.get(
+    '/api/app-settings',
+    asyncHandler(async (_req, res) => {
+      res.json({ settings: await loadAppSettings() });
+    })
+  );
+
+  app.patch(
+    '/api/app-settings',
+    asyncHandler(async (req, res) => {
+      const settings = await saveAppSettings(req.body ?? {});
+      res.json({ settings });
+    })
+  );
+
+  // --- System Fonts ---
+  app.get(
+    '/api/system/fonts',
+    asyncHandler(async (_req, res) => {
+      res.json(await getSystemFonts());
+    })
+  );
 
   // --- Projects ---
   app.get(
@@ -138,6 +263,51 @@ export function createApp() {
     })
   );
 
+  // --- Book Title Image Assets ---
+  app.post(
+    '/api/projects/:id/assets/title-image',
+    upload.single('file'),
+    asyncHandler(async (req, res) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'Title image file is required' });
+        return;
+      }
+      const id = param(req, 'id');
+      const project = await saveProjectTitleImage(id, req.file.originalname || 'title.png', req.file.buffer);
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.delete(
+    '/api/projects/:id/assets/title-image',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const project = await clearProjectTitleImage(id);
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.get(
+    '/api/projects/:id/assets/book/:filename',
+    asyncHandler(async (req, res) => {
+      const filePath = getBookAssetPath(param(req, 'id'), param(req, 'filename'));
+      const ext = path.extname(filePath).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      };
+      const buf = await fs.readFile(filePath);
+      res.setHeader('Content-Type', mimeMap[ext] ?? 'application/octet-stream');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(buf);
+    })
+  );
+
   app.get('/api/projects/:id/events', (req, res) => {
     subscribeProjectEvents(param(req, 'id'), res);
   });
@@ -150,22 +320,28 @@ export function createApp() {
       const {
         title,
         type,
+        zone,
         parentId,
         afterNodeId,
         beforeNodeId,
         includeInCompile,
         compileRole,
+        specialKind,
+        pageStart,
         pageBreakBefore,
         separatorBefore,
       } = req.body ?? {};
       const result = await createBinderNode(id, {
         title: String(title ?? ''),
         type: type === 'folder' ? 'folder' : 'doc',
+        zone: VALID_BOOK_ZONES.has(zone) ? (zone as BookZone) : undefined,
         parentId: parentId ?? null,
         afterNodeId: afterNodeId ?? null,
         beforeNodeId: beforeNodeId ?? null,
         includeInCompile,
         compileRole: VALID_SECTION_ROLES.has(compileRole) ? (compileRole as SectionRole) : undefined,
+        specialKind: VALID_SPECIAL_KINDS.has(specialKind) ? (specialKind as SpecialPageKind) : undefined,
+        pageStart: VALID_PAGE_STARTS.has(pageStart) ? (pageStart as PageStartRule) : undefined,
         pageBreakBefore: typeof pageBreakBefore === 'boolean' ? pageBreakBefore : undefined,
         separatorBefore:
           separatorBefore === 'auto' || VALID_SEPARATORS.has(separatorBefore as ContinuationSeparator)
@@ -181,13 +357,31 @@ export function createApp() {
     '/api/projects/:id/nodes/:nodeId',
     asyncHandler(async (req, res) => {
       const id = param(req, 'id');
-      const { title, includeInCompile, compileRole, pageBreakBefore, separatorBefore } = req.body ?? {};
+      const {
+        title,
+        includeInCompile,
+        compileRole,
+        specialKind,
+        pageStart,
+        pageBreakBefore,
+        separatorBefore,
+      } = req.body ?? {};
       const project = await updateBinderNode(id, param(req, 'nodeId'), {
         title,
         includeInCompile,
         compileRole:
           compileRole !== undefined && VALID_SECTION_ROLES.has(compileRole)
             ? (compileRole as SectionRole)
+            : undefined,
+        specialKind:
+          specialKind === null
+            ? null
+            : specialKind !== undefined && VALID_SPECIAL_KINDS.has(specialKind)
+            ? (specialKind as SpecialPageKind)
+            : undefined,
+        pageStart:
+          pageStart !== undefined && VALID_PAGE_STARTS.has(pageStart)
+            ? (pageStart as PageStartRule)
             : undefined,
         pageBreakBefore: typeof pageBreakBefore === 'boolean' ? pageBreakBefore : undefined,
         separatorBefore:
@@ -243,12 +437,33 @@ export function createApp() {
     '/api/projects/:id/binder',
     asyncHandler(async (req, res) => {
       const id = param(req, 'id');
-      const { binder } = req.body ?? {};
-      if (!Array.isArray(binder)) {
-        res.status(400).json({ error: 'binder array is required' });
+      const { binder, frontMatter, backMatter } = req.body ?? {};
+      if (!Array.isArray(binder) && !Array.isArray(frontMatter) && !Array.isArray(backMatter)) {
+        res.status(400).json({ error: 'binder, frontMatter, or backMatter array is required' });
         return;
       }
-      const project = await replaceBinder(id, binder);
+      const project =
+        Array.isArray(frontMatter) || Array.isArray(backMatter)
+          ? await replaceBookZones(id, {
+              ...(Array.isArray(frontMatter) ? { frontMatter } : {}),
+              ...(Array.isArray(binder) ? { binder } : {}),
+              ...(Array.isArray(backMatter) ? { backMatter } : {}),
+            })
+          : await replaceBinder(id, binder);
+      broadcastProjectEvent(id, 'project');
+      res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/front-matter/preset',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const rawPreset = String(req.body?.presetId ?? 'classic-literary');
+      const presetId: FrontMatterPresetId =
+        rawPreset === 'compact-novel' || rawPreset === 'nonfiction' ? rawPreset : 'classic-literary';
+      const replace = req.body?.replace !== false;
+      const project = await applyFrontMatterPreset(id, presetId, { replace });
       broadcastProjectEvent(id, 'project');
       res.json({ project });
     })
@@ -363,6 +578,82 @@ export function createApp() {
     })
   );
 
+  app.post(
+    '/api/projects/:id/entities/:entityId/portrait',
+    upload.single('file'),
+    asyncHandler(async (req, res) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'Portrait image file is required' });
+        return;
+      }
+      const id = param(req, 'id');
+      const entity = await saveEntityPortrait(
+        id,
+        param(req, 'entityId'),
+        req.file.originalname || 'portrait.png',
+        req.file.buffer
+      );
+      broadcastProjectEvent(id, 'entities', entity.id);
+      res.json({ entity });
+    })
+  );
+
+  app.delete(
+    '/api/projects/:id/entities/:entityId/portrait',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const entity = await clearEntityPortrait(id, param(req, 'entityId'));
+      broadcastProjectEvent(id, 'entities', entity.id);
+      res.json({ entity });
+    })
+  );
+
+  app.get(
+    '/api/projects/:id/assets/entities/:filename',
+    asyncHandler(async (req, res) => {
+      const filePath = getEntityPortraitPath(param(req, 'id'), param(req, 'filename'));
+      const ext = path.extname(filePath).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      };
+      const buf = await fs.readFile(filePath);
+      res.setHeader('Content-Type', mimeMap[ext] ?? 'application/octet-stream');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(buf);
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/entities/scan-mentions',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const entityId = typeof req.body?.entityId === 'string' && req.body.entityId ? req.body.entityId : undefined;
+      const caseSensitive = typeof req.body?.caseSensitive === 'boolean' ? req.body.caseSensitive : true;
+      const result = await scanUnlinkedEntityMentions(id, { entityId, caseSensitive });
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/entities/link-mentions',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const entityId = typeof req.body?.entityId === 'string' && req.body.entityId ? req.body.entityId : undefined;
+      const docIds = Array.isArray(req.body?.docIds) ? req.body.docIds.map(String) : undefined;
+      const caseSensitive = typeof req.body?.caseSensitive === 'boolean' ? req.body.caseSensitive : true;
+      const result = await linkUnlinkedEntityMentions(id, { entityId, docIds, caseSensitive });
+      for (const dId of result.updatedDocIds) {
+        broadcastProjectEvent(id, 'doc', dId);
+      }
+      broadcastProjectEvent(id, 'entities');
+      res.json(result);
+    })
+  );
+
   // --- Reusable Content Blocks ---
   app.get(
     '/api/projects/:id/blocks',
@@ -428,6 +719,12 @@ export function createApp() {
       res.json({ templates: await listTemplates(projectId) });
     })
   );
+
+  app.get('/api/templates/starter-html-design', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="trithemius-book-design-starter.html"');
+    res.send(getStarterHtmlDesignTemplate());
+  });
 
   app.get(
     '/api/templates/:tplId',
@@ -524,7 +821,29 @@ export function createApp() {
     })
   );
 
-  // --- Export: LaTeX, PDF, Scrivener (.scriv) ---
+  app.post(
+    '/api/templates/import-design',
+    upload.single('file'),
+    asyncHandler(async (req, res) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'Design file (.html, .css, or .zip) is required' });
+        return;
+      }
+      const projectId = typeof req.body?.projectId === 'string' && req.body.projectId ? req.body.projectId : undefined;
+      const templateId =
+        typeof req.body?.templateId === 'string' && req.body.templateId ? req.body.templateId : undefined;
+      const name = typeof req.body?.name === 'string' && req.body.name ? req.body.name : undefined;
+      const template = await importHtmlDesignUpload(req.file.buffer, req.file.originalname || 'design.html', {
+        templateId,
+        name,
+        projectId,
+      });
+      if (projectId) broadcastProjectEvent(projectId, 'templates', template.id);
+      res.status(201).json({ template });
+    })
+  );
+
+  // --- Export: LaTeX, PDF, .scriv ---
   app.post(
     '/api/projects/:id/export/tex',
     asyncHandler(async (req, res) => {
@@ -538,18 +857,65 @@ export function createApp() {
 
       await runAddonHook(project.id, 'onBeforeExport', 'tex');
       const tex = serializeProjectToLatex(project, docs, entities, blocks, detail, {
-        includeToc: Boolean(req.body?.includeToc),
+        includeToc:
+          typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
+        includeCastList:
+          typeof req.body?.includeCastList === 'boolean'
+            ? req.body.includeCastList
+            : Boolean(project.settings.includeCastList),
+        includeGlossary:
+          typeof req.body?.includeGlossary === 'boolean'
+            ? req.body.includeGlossary
+            : Boolean(project.settings.includeGlossary),
+        includeIndex:
+          typeof req.body?.includeIndex === 'boolean' ? req.body.includeIndex : Boolean(project.settings.includeIndex),
         date: typeof req.body?.date === 'string' ? req.body.date : undefined,
       });
 
       if (req.body?.download) {
-        const safeName = project.title.replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
+        const safeName = resolveBookTitle(project).replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
         res.setHeader('Content-Type', 'application/x-tex; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${safeName}.tex"`);
         res.send(tex);
         return;
       }
       res.json({ tex, template: detail.id });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/export/html',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const project = await loadProject(id);
+      const docs = await loadAllDocs(id);
+      const entities = await loadEntities(id);
+      const blocks = await loadBlocks(id);
+      const templateId = String(req.body?.templateId || project.settings.defaultTemplateId || 'classic-book');
+      const { detail } = await loadTemplate(templateId, project.id);
+
+      const html = serializeProjectToPrintHtml(project, docs, entities, blocks, detail, {
+        includeToc:
+          typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
+        includeCastList:
+          typeof req.body?.includeCastList === 'boolean'
+            ? req.body.includeCastList
+            : Boolean(project.settings.includeCastList),
+        includeGlossary:
+          typeof req.body?.includeGlossary === 'boolean'
+            ? req.body.includeGlossary
+            : Boolean(project.settings.includeGlossary),
+        date: typeof req.body?.date === 'string' ? req.body.date : undefined,
+      });
+
+      if (req.body?.download) {
+        const safeName = resolveBookTitle(project).replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}.html"`);
+        res.send(html);
+        return;
+      }
+      res.json({ html, template: detail.id });
     })
   );
 
@@ -565,13 +931,48 @@ export function createApp() {
       const { detail, dir } = await loadTemplate(templateId, project.id);
 
       await runAddonHook(project.id, 'onBeforeExport', 'pdf');
-      const tex = serializeProjectToLatex(project, docs, entities, blocks, detail, {
-        includeToc: Boolean(req.body?.includeToc),
-        date: typeof req.body?.date === 'string' ? req.body.date : undefined,
-      });
+      const extraAssets: Array<{ fileName: string; sourcePath: string }> = [];
+      const titleImg = project.settings.bookMeta?.titleImageFile;
+      if (titleImg) {
+        extraAssets.push({ fileName: titleImg, sourcePath: getBookAssetPath(id, titleImg) });
+      }
 
-      const { pdfBuffer } = await compileLatexToPdf(tex, detail.engine, dir);
-      const safeName = project.title.replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
+      const includeToc =
+        typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc);
+      const includeCastList =
+        typeof req.body?.includeCastList === 'boolean'
+          ? req.body.includeCastList
+          : Boolean(project.settings.includeCastList);
+      const includeGlossary =
+        typeof req.body?.includeGlossary === 'boolean'
+          ? req.body.includeGlossary
+          : Boolean(project.settings.includeGlossary);
+      const includeIndex =
+        typeof req.body?.includeIndex === 'boolean' ? req.body.includeIndex : Boolean(project.settings.includeIndex);
+      const date = typeof req.body?.date === 'string' ? req.body.date : undefined;
+
+      let pdfBuffer: Buffer;
+      if (detail.renderMode === 'html') {
+        const html = serializeProjectToPrintHtml(project, docs, entities, blocks, detail, {
+          includeToc,
+          includeCastList,
+          includeGlossary,
+          date,
+        });
+        const compiled = await compileHtmlToPdfNative(html, detail, dir, extraAssets);
+        pdfBuffer = compiled.pdfBuffer;
+      } else {
+        const tex = serializeProjectToLatex(project, docs, entities, blocks, detail, {
+          includeToc,
+          includeCastList,
+          includeGlossary,
+          includeIndex,
+          date,
+        });
+        const compiled = await compileLatexToPdf(tex, detail.engine, dir, { extraAssets });
+        pdfBuffer = compiled.pdfBuffer;
+      }
+      const safeName = resolveBookTitle(project).replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `inline; filename="${safeName}.pdf"`);
       res.send(pdfBuffer);
@@ -600,7 +1001,18 @@ export function createApp() {
             : undefined,
         scope,
         activeNodeId: typeof req.body?.activeNodeId === 'string' ? req.body.activeNodeId : undefined,
-        includeToc: Boolean(req.body?.includeToc),
+        includeToc:
+          typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
+        includeCastList:
+          typeof req.body?.includeCastList === 'boolean'
+            ? req.body.includeCastList
+            : Boolean(project.settings.includeCastList),
+        includeGlossary:
+          typeof req.body?.includeGlossary === 'boolean'
+            ? req.body.includeGlossary
+            : Boolean(project.settings.includeGlossary),
+        includeIndex:
+          typeof req.body?.includeIndex === 'boolean' ? req.body.includeIndex : Boolean(project.settings.includeIndex),
         date: typeof req.body?.date === 'string' && req.body.date.trim() ? req.body.date.trim() : undefined,
       });
 
@@ -644,10 +1056,19 @@ export function createApp() {
 
       await runAddonHook(project.id, 'onBeforeExport', 'epub');
       const { epubBuffer } = await compileProjectToEpub(project, docs, entities, blocks, detail, {
-        includeToc: Boolean(req.body?.includeToc),
+        includeToc:
+          typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
+        includeCastList:
+          typeof req.body?.includeCastList === 'boolean'
+            ? req.body.includeCastList
+            : Boolean(project.settings.includeCastList),
+        includeGlossary:
+          typeof req.body?.includeGlossary === 'boolean'
+            ? req.body.includeGlossary
+            : Boolean(project.settings.includeGlossary),
         date: typeof req.body?.date === 'string' ? req.body.date : undefined,
       });
-      const safeName = project.title.replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
+      const safeName = resolveBookTitle(project).replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
       res.setHeader('Content-Type', 'application/epub+zip');
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}.epub"`);
       res.send(epubBuffer);

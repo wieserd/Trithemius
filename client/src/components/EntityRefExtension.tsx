@@ -1,7 +1,9 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, NodeViewProps } from '@tiptap/react';
 import { BlockDisplayMode, ContentBlock, Entity, UsageStat } from '../types';
+import { entityPortraitUrl, getMilestonesUpToDoc, resolveEntityLabel } from '../utils/entityHelpers';
+import { InlineEntityPopover } from './InlineEntityPopover';
 
 export interface EditorRegistryValue {
   projectId: string;
@@ -10,11 +12,18 @@ export interface EditorRegistryValue {
   seamlessEntities: boolean;
   blockDisplayMode: BlockDisplayMode;
   blockUsage?: Record<string, UsageStat>;
+  entityUsage?: Record<string, UsageStat>;
   currentDocId?: string;
+  orderedDocIds?: string[];
+  autoEditBlockId?: string | null;
+  autoEditEntityId?: string | null;
+  onConsumeAutoEditBlock?: (blockId: string) => void;
+  onConsumeAutoEditEntity?: (entityId: string) => void;
   onOpenEntityWindow?: (entityId: string) => void;
   onOpenBlockWindow?: (blockId: string) => void;
   onNavigateToDoc?: (docId: string) => void;
   onBlockUpdated?: () => void | Promise<void>;
+  onEntityUpdated?: () => void | Promise<void>;
 }
 
 export const EditorRegistryContext = createContext<EditorRegistryValue>({
@@ -26,25 +35,149 @@ export const EditorRegistryContext = createContext<EditorRegistryValue>({
 });
 
 function EntityRefView(props: NodeViewProps) {
-  const { entities, seamlessEntities, onOpenEntityWindow } = useContext(EditorRegistryContext);
+  const {
+    projectId,
+    entities,
+    seamlessEntities,
+    entityUsage,
+    currentDocId,
+    orderedDocIds,
+    autoEditEntityId,
+    onConsumeAutoEditEntity,
+    onOpenEntityWindow,
+    onNavigateToDoc,
+    onEntityUpdated,
+  } = useContext(EditorRegistryContext);
+
   const entityId = String(props.node.attrs.entityId ?? '');
-  const fallbackLabel = String(props.node.attrs.label ?? 'Unknown');
+  const variantId = String(props.node.attrs.variantId ?? '');
   const entity = entities.get(entityId);
-  const displayName = entity?.name ?? fallbackLabel;
+  const displayName = resolveEntityLabel(entity, props.node.attrs);
+  const usage = entityUsage?.[entityId];
+
+  const chipRef = useRef<HTMLElement | null>(null);
+  const [hoverRect, setHoverRect] = useState<{ left: number; top: number; bottom: number } | null>(null);
+  const [popoverRect, setPopoverRect] = useState<{ left: number; top: number; bottom: number } | null>(null);
+
+  const openPopoverFromEl = () => {
+    const el = chipRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setHoverRect(null);
+    setPopoverRect({ left: rect.left, top: rect.top, bottom: rect.bottom });
+  };
+
+  useEffect(() => {
+    if (autoEditEntityId === entityId && entity) {
+      openPopoverFromEl();
+      onConsumeAutoEditEntity?.(entityId);
+    }
+  }, [autoEditEntityId, entityId, entity, onConsumeAutoEditEntity]);
+
+  const portraitSrc = entityPortraitUrl(projectId, entity?.portraitFile);
+  const milestones = entity ? getMilestonesUpToDoc(entity, orderedDocIds ?? [], currentDocId) : [];
 
   return (
     <NodeViewWrapper
       as="span"
+      ref={(el: HTMLElement | null) => {
+        chipRef.current = el;
+      }}
       className={`entity-chip${seamlessEntities ? ' seamless' : ''}`}
       style={
         !seamlessEntities && entity?.color
           ? { borderColor: `${entity.color}44`, color: entity.color, backgroundColor: `${entity.color}12` }
           : undefined
       }
-      title={entity ? `${entity.kind}: ${entity.name}${entity.notes ? ` — ${entity.notes}` : ''}` : 'Missing entity'}
-      onClick={() => onOpenEntityWindow?.(entityId)}
+      onMouseEnter={(e: React.MouseEvent<HTMLElement>) => {
+        if (popoverRect || !entity) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        setHoverRect({ left: rect.left, top: rect.top, bottom: rect.bottom });
+      }}
+      onMouseLeave={() => setHoverRect(null)}
+      onClick={(e: React.MouseEvent<HTMLElement>) => {
+        e.stopPropagation();
+        if (!entity) {
+          onOpenEntityWindow?.(entityId);
+          return;
+        }
+        openPopoverFromEl();
+      }}
     >
       {displayName}
+
+      {hoverRect && !popoverRect && entity && (
+        <span
+          className="entity-hover-card"
+          style={{
+            left: Math.min(window.innerWidth - 310, Math.max(12, hoverRect.left)),
+            top:
+              hoverRect.bottom + 240 > window.innerHeight && hoverRect.top > 220
+                ? hoverRect.top - 8
+                : hoverRect.bottom + 6,
+            transform:
+              hoverRect.bottom + 240 > window.innerHeight && hoverRect.top > 220 ? 'translateY(-100%)' : undefined,
+          }}
+        >
+          <span className="entity-hover-card-head">
+            {portraitSrc ? (
+              <img src={portraitSrc} alt={entity.name} className="entity-avatar is-sm" />
+            ) : (
+              <span className="entity-avatar-monogram is-sm" style={{ backgroundColor: entity.color || '#2F5D8A' }}>
+                {entity.name.slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+              <strong style={{ color: entity.color, fontSize: 13 }}>{entity.name}</strong>
+              <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+                <span className="badge">{entity.kind}</span>
+                {entity.folder && <span className="badge">{entity.folder}</span>}
+                {usage && <span className="badge">{usage.count}×</span>}
+              </span>
+            </span>
+          </span>
+          {(entity.shortDescription || entity.notes) && (
+            <span className="entity-hover-card-desc">
+              {entity.shortDescription || entity.notes.slice(0, 140)}
+            </span>
+          )}
+          {(entity.attributes?.length ?? 0) > 0 && (
+            <span className="entity-hover-card-attrs">
+              {entity.attributes!.slice(0, 3).map((a, idx) => (
+                <span key={idx} className="entity-attr-chip">
+                  <strong>{a.key}:</strong> {a.value}
+                </span>
+              ))}
+            </span>
+          )}
+          {milestones.length > 0 && (
+            <span className="entity-hover-card-milestones">
+              Latest state: {milestones[milestones.length - 1].summary}
+            </span>
+          )}
+        </span>
+      )}
+
+      {popoverRect && entity && (
+        <InlineEntityPopover
+          projectId={projectId}
+          entity={entity}
+          variantId={variantId}
+          usage={usage}
+          currentDocId={currentDocId}
+          orderedDocIds={orderedDocIds}
+          anchorRect={popoverRect}
+          onSelectVariant={(nextVarId) => {
+            props.updateAttributes({ variantId: nextVarId || '' });
+          }}
+          onSaved={async () => {
+            await onEntityUpdated?.();
+          }}
+          onClose={() => setPopoverRect(null)}
+          onNavigateToDoc={onNavigateToDoc}
+          onOpenSheet={() => onOpenEntityWindow?.(entityId)}
+        />
+      )}
     </NodeViewWrapper>
   );
 }
@@ -59,6 +192,7 @@ export const EntityRefExtension = Node.create({
     return {
       entityId: { default: '' },
       label: { default: '' },
+      variantId: { default: '' },
     };
   },
 
@@ -71,6 +205,7 @@ export const EntityRefExtension = Node.create({
           return {
             entityId: el.getAttribute('data-entity-id') || '',
             label: el.getAttribute('data-label') || el.textContent || '',
+            variantId: el.getAttribute('data-variant-id') || '',
           };
         },
       },
@@ -83,6 +218,7 @@ export const EntityRefExtension = Node.create({
       mergeAttributes(HTMLAttributes, {
         'data-entity-id': HTMLAttributes.entityId,
         'data-label': HTMLAttributes.label,
+        ...(HTMLAttributes.variantId ? { 'data-variant-id': HTMLAttributes.variantId } : {}),
       }),
       HTMLAttributes.label || '@entity',
     ];
