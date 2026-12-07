@@ -26,6 +26,7 @@ import {
   PageStartRule,
   ProjectMeta,
   SectionRole,
+  SectionStatus,
   SpecialPageKind,
   TemplateDetail,
 } from '../types';
@@ -62,6 +63,7 @@ interface StructureSidebarProps {
   binder: BinderNode[];
   backMatter?: BinderNode[];
   activeNodeId: string | null;
+  docStatusMap?: Record<string, SectionStatus>;
   totalWords: number;
   activeTemplate?: TemplateDetail | null;
   onSelectNode: (node: BinderNode) => void;
@@ -107,6 +109,7 @@ export function StructureSidebar({
   binder,
   backMatter: backMatterProp,
   activeNodeId,
+  docStatusMap,
   totalWords,
   activeTemplate,
   onSelectNode,
@@ -490,6 +493,12 @@ export function StructureSidebar({
                 <span className="tree-toggle-spacer" />
               )}
               {isFolder ? <Folder size={13} className="sidebar-icon" /> : <FileText size={13} className="sidebar-icon" />}
+              {!isFolder && docStatusMap?.[node.id] && (
+                <span
+                  className={`section-status-dot status-${docStatusMap[node.id]}`}
+                  title={`Status: ${docStatusMap[node.id]}`}
+                />
+              )}
               <span className="sidebar-node-title" title={node.title}>
                 {node.title}
               </span>

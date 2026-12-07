@@ -16,7 +16,7 @@ Trithemius provides a distraction-free, multi-view manuscript studio backed by l
 
 ## Navigation & Dockable Workspace
 
-- **Left & Right Dockable Rails:** Drag-and-drop **Structure**, **Blocks**, **Entities**, and **Footnotes** panels between the left and right sidebars or hide any panel.
+- **Left & Right Dockable Rails:** Drag-and-drop **Structure**, **Inspector**, **Blocks**, **Entities**, and **Footnotes** panels between the left and right sidebars or hide any panel.
 - **Miller Columns & Binder Tree:** Browse nested parts, chapters, and scenes, reorder or nest via drag-and-drop, and quickly toggle compile inclusion or section roles.
 - **Quick Jump (`⌘K`):** Instantly jump to any document, character/entity, or reusable block across your project.
 
@@ -63,6 +63,31 @@ The bottom status bar displays:
 
 ---
 
+## Dockable Section Inspector
+
+Dock **Inspector** in either sidebar rail (right by default) for three section-aware tools:
+- **Notes:** Set each section's **Draft Status** (`Outline`, `Draft`, `Revised`, `Final`, shown as colored status dots in the Structure tree), adjust its **Section Word Target**, and keep private **Synopsis** and **Notes**.
+- **Comments:** Review all open or resolved editorial notes for the current section or across the whole manuscript, filter by status, and click any item to jump directly to its highlighted passage.
+- **Snapshots:** Capture manual milestones, compare any snapshot against the current draft with line diffs, or restore previous versions safely.
+
+---
+
+## Inline Editorial Comments & TODOs
+
+- **Attach Comments:** Select prose and use the **Toolbar**, the **Selection Pill**, or `/comment` to attach a color-coded comment (`amber`, `blue`, `rose`, or `green`).
+- **Resolve & Non-Destructive Delete:** Resolve/reopen notes, filter in the Inspector, or delete a comment to remove only the highlight marker while keeping your prose untouched.
+- **Strictly Non-Printing:** Editorial comments and highlight marks are stripped completely from XeLaTeX PDF, WebKit Print PDF, and EPUB 3 exports.
+
+---
+
+## Snapshots & Version History
+
+- **Manual & Daily Auto-Snapshots:** Take named manual snapshots anytime, while Trithemius automatically saves a daily snapshot on your first edit of the day (`Daily — YYYY-MM-DD`).
+- **Automatic Safety Backups:** Safety snapshots are created automatically before **Restore** (`Before restore`), **Split** (`Before split`), **Merge** (`Before merge`), and **Replace All** (`Before Replace All`). Automatic snapshots auto-prune beyond 20 per section; manual snapshots are kept indefinitely.
+- **Compare & Undoable Restore:** Inspect side-by-side or inline diffs in the Snapshots modal before restoring any version, synopsis, notes, status, or word target.
+
+---
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -74,4 +99,4 @@ The bottom status bar displays:
 | `⌘\` / `Ctrl+\` | Toggle Structure sidebar panel |
 | `⌘S` / `Ctrl+S` | Flush pending saves immediately |
 | `@` | Open Character / Entity picker |
-| `/` | Open Slash Commands (`/block`, `/block.name`, `/footnote`, `/split`, …) |
+| `/` | Open Slash Commands (`/block`, `/block.name`, `/footnote`, `/comment`, `/split`, …) |

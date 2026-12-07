@@ -35,6 +35,7 @@ import {
 } from './binderHelpers.js';
 import { loadDoc, saveDoc } from './docStore.js';
 import { loadProject, saveProject } from './projectMetaStore.js';
+import { createDocSnapshot } from './snapshotStore.js';
 
 export async function createBinderNode(
   projectId: string,
@@ -419,6 +420,11 @@ export async function splitBinderDoc(
   }
 
   const existing = await loadDoc(projectId, docId);
+  await createDocSnapshot(projectId, docId, {
+    label: 'Before split',
+    auto: true,
+    docOverride: existing,
+  }).catch(() => {});
   const savedBefore = await saveDoc(projectId, {
     id: docId,
     doc: normalizeDocRoot(input.beforeDoc),
@@ -467,6 +473,11 @@ export async function mergeBinderDocs(
 
   const first = await loadDoc(projectId, firstDocId);
   const second = await loadDoc(projectId, secondDocId);
+  await createDocSnapshot(projectId, firstDocId, {
+    label: 'Before merge',
+    auto: true,
+    docOverride: first,
+  }).catch(() => {});
 
   const firstNodes = [...(first.doc?.content ?? [])];
   const secondNodes = [...(second.doc?.content ?? [])];

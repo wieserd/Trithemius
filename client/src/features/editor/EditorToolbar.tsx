@@ -23,6 +23,7 @@ import {
   Link2,
   List,
   ListOrdered,
+  MessageSquarePlus,
   MessageSquareQuote,
   Minus,
   Quote,
@@ -44,6 +45,7 @@ interface EditorToolbarProps {
   onOpenEntityPicker: () => void;
   onOpenBlockPicker: () => void;
   onCreateFootnote?: () => void;
+  onCreateComment?: () => void;
   openLinkPopoverNonce?: number;
 }
 
@@ -57,6 +59,7 @@ export function EditorToolbar({
   onOpenEntityPicker,
   onOpenBlockPicker,
   onCreateFootnote,
+  onCreateComment,
   openLinkPopoverNonce = 0,
 }: EditorToolbarProps) {
   const [linkOpen, setLinkOpen] = useState(false);
@@ -340,6 +343,17 @@ export function EditorToolbar({
               title="Attach Footnote (to selection or at cursor — or type /footnote)"
             >
               <MessageSquareQuote size={14} /> Footnote
+            </button>
+          )}
+          {onCreateComment && (
+            <button
+              type="button"
+              className="tool-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onCreateComment}
+              title="Add Editorial Comment / TODO (private — never exports)"
+            >
+              <MessageSquarePlus size={14} /> Comment
             </button>
           )}
           {onChangeBlockDisplayMode && (

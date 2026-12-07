@@ -21,6 +21,7 @@ import {
   batchUpdateBinderRole,
   convertBinderNodeToBlock,
   createBinderNode,
+  ensureDailyAutoSnapshot,
   FrontMatterPresetId,
   loadAllDocs,
   loadDoc,
@@ -286,6 +287,11 @@ export function registerBinderRoutes(app: Express): void {
       const docId = param(req, 'docId');
       const existing = await loadDoc(id, docId);
       const { doc, synopsis, notes, status, wordTarget } = req.body ?? {};
+      let dailyCaptured = false;
+      if (doc && JSON.stringify(doc) !== JSON.stringify(existing.doc)) {
+        const snap = await ensureDailyAutoSnapshot(id, docId, existing).catch(() => null);
+        dailyCaptured = Boolean(snap);
+      }
       const validStatuses = new Set(['outline', 'draft', 'revised', 'final']);
       const nextStatus =
         typeof status === 'string' && validStatuses.has(status)
@@ -308,6 +314,9 @@ export function registerBinderRoutes(app: Express): void {
       });
       await runAddonHook(id, 'onDocumentSave', docId);
       broadcastProjectEvent(id, 'doc', docId);
+      if (dailyCaptured) {
+        broadcastProjectEvent(id, 'snapshots', docId);
+      }
       res.json({ doc: saved });
     })
   );

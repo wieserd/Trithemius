@@ -7,7 +7,7 @@
  */
 
 import { Editor as TipTapEditor } from '@tiptap/react';
-import { Blocks, MessageSquareQuote, X } from 'lucide-react';
+import { Blocks, MessageSquarePlus, MessageSquareQuote, X } from 'lucide-react';
 import { ContentBlock, Entity, TipTapNode } from '../../types';
 import { resolveEntityLabel } from '../../utils/entityHelpers';
 import { summarizeUniqueBlockTitle } from '../../utils/blockTitleSummary';
@@ -240,10 +240,11 @@ export function detectSelectionBlockAction(
 
 interface SelectionBlockPillProps {
   action: SelectionBlockAction;
-  busyMode?: 'single' | 'split' | 'footnote' | null;
+  busyMode?: 'single' | 'split' | 'footnote' | 'comment' | null;
   onConvertSingle: () => void;
   onConvertSplit: () => void;
   onCreateFootnote?: () => void;
+  onCreateComment?: () => void;
   onDismiss: () => void;
 }
 
@@ -253,6 +254,7 @@ export function SelectionBlockPill({
   onConvertSingle,
   onConvertSplit,
   onCreateFootnote,
+  onCreateComment,
   onDismiss,
 }: SelectionBlockPillProps) {
   const isBusy = Boolean(busyMode);
@@ -321,6 +323,21 @@ export function SelectionBlockPill({
           >
             <MessageSquareQuote size={12} />
             <span>{busyMode === 'footnote' ? 'Creating…' : 'Footnote'}</span>
+          </button>
+        </>
+      )}
+      {onCreateComment && (
+        <>
+          <span className="selection-block-sep" />
+          <button
+            type="button"
+            className="selection-block-btn is-comment"
+            disabled={isBusy}
+            onClick={onCreateComment}
+            title="Add private editorial comment / TODO (never exports to print)"
+          >
+            <MessageSquarePlus size={12} />
+            <span>{busyMode === 'comment' ? 'Adding…' : 'Comment'}</span>
           </button>
         </>
       )}

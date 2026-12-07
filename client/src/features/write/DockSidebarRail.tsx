@@ -10,7 +10,10 @@ import { GripVertical, PanelLeft, PanelRight, X } from 'lucide-react';
 import {
   BinderNode,
   BookZone,
+  CommentLocation,
   ContentBlock,
+  DocumentData,
+  EditorialComment,
   Entity,
   EntityInsertSpec,
   Footnote,
@@ -18,6 +21,7 @@ import {
   PageStartRule,
   ProjectMeta,
   SectionRole,
+  SectionStatus,
   SpecialPageKind,
   TemplateDetail,
   UsageStat,
@@ -26,6 +30,7 @@ import { StructureSidebar } from '../../components/StructureSidebar';
 import { BlocksSidebarPanel } from '../../components/BlocksSidebarPanel';
 import { EntitiesSidebarPanel } from '../../components/EntitiesSidebarPanel';
 import { FootnotesSidebarPanel } from '../../components/FootnotesSidebarPanel';
+import { InspectorSidebarPanel } from '../../components/InspectorSidebarPanel';
 import { InsertNodePayload } from '../../components/SectionActionMenu';
 import { DropImportPayload, isPanelDrag } from '../../utils/binderTree';
 import { DockSide, DockState, PanelKey } from './writeHelpers';
@@ -40,9 +45,16 @@ interface DockSidebarRailProps {
   movePanel: (panel: PanelKey, side: DockSide) => void;
   project: ProjectMeta;
   entities: Entity[];
+  entityMap: Map<string, Entity>;
   blocks: ContentBlock[];
   footnotes: Footnote[];
   footnoteLocations: FootnoteLocation[];
+  comments: EditorialComment[];
+  commentLocations: CommentLocation[];
+  docStatusMap?: Record<string, SectionStatus>;
+  activeDocData: DocumentData | null;
+  activeDocTitle?: string;
+  activeDocWords: number;
   entityUsage: Record<string, UsageStat>;
   blockUsage: Record<string, UsageStat>;
   effectiveActiveId: string | null;
@@ -79,6 +91,13 @@ interface DockSidebarRailProps {
   onInsertBlock: (blockId: string) => void;
   onInsertEntity: (spec: EntityInsertSpec) => void;
   onNavigateToDoc: (docId: string) => void;
+  onFlushSaves: () => Promise<void>;
+  onUpdateDocMeta: (
+    docId: string,
+    patch: { synopsis?: string; notes?: string; status?: SectionStatus; wordTarget?: number | null }
+  ) => Promise<void>;
+  onFocusComment: (docId: string, commentId: string) => void;
+  onSnapshotRestored: (docId: string, restoredDoc: DocumentData) => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
@@ -92,9 +111,16 @@ export function DockSidebarRail({
   movePanel,
   project,
   entities,
+  entityMap,
   blocks,
   footnotes,
   footnoteLocations,
+  comments,
+  commentLocations,
+  docStatusMap,
+  activeDocData,
+  activeDocTitle,
+  activeDocWords,
   entityUsage,
   blockUsage,
   effectiveActiveId,
@@ -122,8 +148,13 @@ export function DockSidebarRail({
   onInsertBlock,
   onInsertEntity,
   onNavigateToDoc,
+  onFlushSaves,
+  onUpdateDocMeta,
+  onFocusComment,
+  onSnapshotRestored,
   onRefresh,
 }: DockSidebarRailProps) {
+  const openCommentCount = comments.filter((c) => !c.resolved).length;
   const panelTitle = (p: PanelKey) =>
     p === 'structure'
       ? 'Structure'
@@ -131,11 +162,15 @@ export function DockSidebarRail({
       ? `Blocks (${blocks.length})`
       : p === 'entities'
       ? `Entities (${entities.length})`
-      : `Footnotes (${footnotes.length})`;
+      : p === 'footnotes'
+      ? `Footnotes (${footnotes.length})`
+      : openCommentCount > 0
+      ? `Inspector (${openCommentCount})`
+      : 'Inspector';
 
-  const visiblePanels: PanelKey[] = (['structure', 'blocks', 'entities', 'footnotes'] as PanelKey[]).filter(
-    (p) => dockState[p] === side
-  );
+  const visiblePanels: PanelKey[] = (
+    ['structure', 'blocks', 'entities', 'footnotes', 'inspector'] as PanelKey[]
+  ).filter((p) => dockState[p] === side);
   if (visiblePanels.length === 0) return null;
 
   const shownPanel: PanelKey = visiblePanels.includes(activeTab) ? activeTab : visiblePanels[0];
@@ -228,6 +263,7 @@ export function DockSidebarRail({
           binder={project.binder}
           backMatter={project.backMatter}
           activeNodeId={effectiveActiveId}
+          docStatusMap={docStatusMap}
           totalWords={totalWords}
           activeTemplate={activeTemplate}
           onSelectNode={onSelectNode}
@@ -273,7 +309,7 @@ export function DockSidebarRail({
           onNavigateToDoc={onNavigateToDoc}
           onRefresh={onRefresh}
         />
-      ) : (
+      ) : shownPanel === 'footnotes' ? (
         <FootnotesSidebarPanel
           project={project}
           footnotes={footnotes}
@@ -281,6 +317,22 @@ export function DockSidebarRail({
           entities={entities}
           activeDocId={activeEditableDocId}
           onNavigateToDoc={onNavigateToDoc}
+          onRefresh={onRefresh}
+        />
+      ) : (
+        <InspectorSidebarPanel
+          projectId={project.id}
+          activeDocId={activeEditableDocId}
+          activeDocTitle={activeDocTitle}
+          activeDocData={activeDocData}
+          activeDocWords={activeDocWords}
+          entities={entityMap}
+          comments={comments}
+          commentLocations={commentLocations}
+          onFlushSaves={onFlushSaves}
+          onUpdateDocMeta={onUpdateDocMeta}
+          onFocusComment={onFocusComment}
+          onSnapshotRestored={onSnapshotRestored}
           onRefresh={onRefresh}
         />
       )}
@@ -324,7 +376,13 @@ export function DockSnapOverlay({
               draggingPanel) as PanelKey | null;
             setDraggingPanel(null);
             setHoverSnapSide(null);
-            if (panelKey === 'structure' || panelKey === 'blocks' || panelKey === 'entities' || panelKey === 'footnotes') {
+            if (
+              panelKey === 'structure' ||
+              panelKey === 'blocks' ||
+              panelKey === 'entities' ||
+              panelKey === 'footnotes' ||
+              panelKey === 'inspector'
+            ) {
               e.preventDefault();
               movePanel(panelKey, edge);
             }
@@ -338,7 +396,9 @@ export function DockSnapOverlay({
               ? 'Blocks'
               : draggingPanel === 'entities'
               ? 'Entities'
-              : 'Footnotes'}{' '}
+              : draggingPanel === 'footnotes'
+              ? 'Footnotes'
+              : 'Inspector'}{' '}
             {edge}
           </span>
         </div>

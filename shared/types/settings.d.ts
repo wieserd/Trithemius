@@ -48,7 +48,7 @@ export interface AddonLoadError {
 }
 
 export interface SyncEvent {
-  type: 'project' | 'doc' | 'entities' | 'blocks' | 'footnotes' | 'templates';
+  type: 'project' | 'doc' | 'entities' | 'blocks' | 'footnotes' | 'comments' | 'snapshots' | 'templates';
   targetId?: string;
   timestamp: string;
 }

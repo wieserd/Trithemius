@@ -79,6 +79,16 @@ function renderInline(
           case 'footnoteAnchor':
             el = <span className="footnote-anchor">{el}</span>;
             break;
+          case 'commentAnchor': {
+            const color = String(m.attrs?.color ?? 'amber');
+            const resolved = Boolean(m.attrs?.resolved);
+            el = (
+              <span className={`comment-anchor comment-color-${color}${resolved ? ' is-resolved' : ''}`}>
+                {el}
+              </span>
+            );
+            break;
+          }
           case 'link': {
             const href = String(m.attrs?.href ?? '#');
             el = (

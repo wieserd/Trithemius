@@ -10,6 +10,7 @@ import { BinderNode, TipTapMark, TipTapNode } from '../types.js';
 import { loadBlocks, saveBlock } from './blockStore.js';
 import { loadAllDocs, saveDoc } from './docStore.js';
 import { loadProject } from './projectMetaStore.js';
+import { createDocSnapshot } from './snapshotStore.js';
 
 export interface FindReplaceOptions {
   query: string;
@@ -401,6 +402,13 @@ export async function replaceInProject(
       opts.docId ? opts.matchIndex : undefined
     );
     if (res.replacedCount > 0) {
+      if (opts.matchIndex === undefined) {
+        await createDocSnapshot(projectId, meta.id, {
+          label: 'Before Replace All',
+          auto: true,
+          docOverride: docData,
+        }).catch(() => {});
+      }
       await saveDoc(projectId, {
         ...docData,
         doc: res.doc,

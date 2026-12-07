@@ -596,3 +596,44 @@
   right: -3px;
 }
 
+/* Inline Editorial Comments / TODOs */
+.comment-anchor {
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.comment-anchor.comment-color-amber {
+  background: rgba(245, 158, 11, 0.22);
+  border-bottom: 1.5px solid rgba(217, 119, 6, 0.65);
+}
+
+.comment-anchor.comment-color-blue {
+  background: rgba(59, 130, 246, 0.18);
+  border-bottom: 1.5px solid rgba(37, 99, 235, 0.65);
+}
+
+.comment-anchor.comment-color-rose {
+  background: rgba(244, 63, 94, 0.18);
+  border-bottom: 1.5px solid rgba(225, 29, 72, 0.65);
+}
+
+.comment-anchor.comment-color-green {
+  background: rgba(34, 197, 94, 0.18);
+  border-bottom: 1.5px solid rgba(22, 163, 74, 0.65);
+}
+
+.comment-anchor.is-resolved {
+  background: transparent;
+  border-bottom: 1px dotted rgba(128, 128, 128, 0.35);
+}
+
+.selection-block-btn.is-comment {
+  color: #b45309;
+}
+
+:root[data-theme="dark"] .selection-block-btn.is-comment {
+  color: #fbbf24;
+}
+
+

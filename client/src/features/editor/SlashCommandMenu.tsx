@@ -14,6 +14,7 @@ export interface SlashCommandDef {
   id:
     | 'block'
     | 'footnote'
+    | 'comment'
     | 'character'
     | 'insert-character'
     | 'insert-entity'

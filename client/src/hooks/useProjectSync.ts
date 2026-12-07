@@ -8,7 +8,16 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { ContentBlock, Entity, Footnote, FootnoteLocation, ProjectMeta, UsageStat } from '../types';
+import {
+  CommentLocation,
+  ContentBlock,
+  EditorialComment,
+  Entity,
+  Footnote,
+  FootnoteLocation,
+  ProjectMeta,
+  UsageStat,
+} from '../types';
 
 const CHANNEL_NAME = 'trithemius-sync';
 
@@ -28,6 +37,8 @@ export function useProjectSync(projectId: string | undefined) {
   const [blocks, setBlocks] = useState<ContentBlock[]>([]);
   const [footnotes, setFootnotes] = useState<Footnote[]>([]);
   const [footnoteLocations, setFootnoteLocations] = useState<FootnoteLocation[]>([]);
+  const [comments, setComments] = useState<EditorialComment[]>([]);
+  const [commentLocations, setCommentLocations] = useState<CommentLocation[]>([]);
   const [entityUsage, setEntityUsage] = useState<Record<string, UsageStat>>({});
   const [blockUsage, setBlockUsage] = useState<Record<string, UsageStat>>({});
   const [loading, setLoading] = useState(true);
@@ -36,11 +47,12 @@ export function useProjectSync(projectId: string | undefined) {
   const refreshAll = useCallback(async () => {
     if (!projectId) return;
     try {
-      const [pRes, eRes, bRes, fRes] = await Promise.all([
+      const [pRes, eRes, bRes, fRes, cRes] = await Promise.all([
         api.getProject(projectId),
         api.listEntities(projectId),
         api.listBlocks(projectId),
         api.listFootnotes(projectId),
+        api.listComments(projectId),
       ]);
       setProject(pRes.project);
       setEntities(eRes.entities);
@@ -49,6 +61,8 @@ export function useProjectSync(projectId: string | undefined) {
       setBlockUsage(bRes.usage);
       setFootnotes(fRes.footnotes);
       setFootnoteLocations(fRes.locations);
+      setComments(cRes.comments);
+      setCommentLocations(cRes.locations);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -99,6 +113,8 @@ export function useProjectSync(projectId: string | undefined) {
     blocks,
     footnotes,
     footnoteLocations,
+    comments,
+    commentLocations,
     entityUsage,
     blockUsage,
     loading,

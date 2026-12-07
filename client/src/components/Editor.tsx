@@ -15,10 +15,22 @@ import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import CharacterCount from '@tiptap/extension-character-count';
-import { AtSign, Blocks, Heading2, MessageSquareQuote, Minus, Plus, Quote, Scissors, User } from 'lucide-react';
+import {
+  AtSign,
+  Blocks,
+  Heading2,
+  MessageSquarePlus,
+  MessageSquareQuote,
+  Minus,
+  Plus,
+  Quote,
+  Scissors,
+  User,
+} from 'lucide-react';
 import {
   BlockDisplayMode,
   ContentBlock,
+  EditorialComment,
   Entity,
   EntityInsertSpec,
   EntityKind,
@@ -30,6 +42,12 @@ import { EditorRegistryContext, EntityRefExtension } from './EntityRefExtension'
 import { EntityImageExtension } from './EntityImageExtension';
 import { BlockRefExtension } from './BlockRefExtension';
 import { FootnoteAnchorMark, FootnoteRefExtension } from './FootnoteExtension';
+import {
+  CommentAnchorMark,
+  stripCommentMarkFromEditor,
+  updateCommentMarkAttrsInEditor,
+} from './CommentExtension';
+import { InlineCommentPopover } from './InlineCommentPopover';
 import {
   ResolvedSmartTypographyPreset,
   SmartTypographyExtension,
@@ -83,6 +101,8 @@ interface EditorProps {
   blocks: ContentBlock[];
   footnotes?: Footnote[];
   footnoteNumbers?: Map<string, number>;
+  comments?: EditorialComment[];
+  focusCommentRequest?: { commentId: string; nonce: number } | null;
   allowBlockInsertion?: boolean;
   blockDisplayMode?: BlockDisplayMode;
   onChangeBlockDisplayMode?: (mode: BlockDisplayMode) => void;
@@ -93,6 +113,7 @@ interface EditorProps {
   onBlockUpdated?: () => void | Promise<void>;
   onEntityUpdated?: () => void | Promise<void>;
   onFootnoteUpdated?: () => void | Promise<void>;
+  onCommentUpdated?: () => void | Promise<void>;
   onBlockMovedFromOtherDoc?: (
     sourceDocId: string,
     blockId: string,
@@ -175,6 +196,8 @@ export function Editor({
   blocks,
   footnotes = [],
   footnoteNumbers,
+  comments = [],
+  focusCommentRequest = null,
   allowBlockInsertion = true,
   blockDisplayMode = 'card',
   onChangeBlockDisplayMode,
@@ -185,6 +208,7 @@ export function Editor({
   onBlockUpdated,
   onEntityUpdated,
   onFootnoteUpdated,
+  onCommentUpdated,
   onBlockMovedFromOtherDoc,
   onSplitAtCursor,
   splitTriggerNonce = 0,
@@ -212,11 +236,16 @@ export function Editor({
   const [localBlocks, setLocalBlocks] = useState<ContentBlock[]>([]);
   const [localEntities, setLocalEntities] = useState<Entity[]>([]);
   const [localFootnotes, setLocalFootnotes] = useState<Footnote[]>([]);
+  const [localComments, setLocalComments] = useState<EditorialComment[]>([]);
+  const [activeCommentPopover, setActiveCommentPopover] = useState<{
+    commentId: string;
+    rect: { left: number; top: number; bottom: number };
+  } | null>(null);
   const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [pronounHint, setPronounHint] = useState<PronounAssistHint | null>(null);
   const [selectionBlockAction, setSelectionBlockAction] = useState<SelectionBlockAction | null>(null);
-  const [convertingSelectionMode, setConvertingSelectionMode] = useState<'single' | 'split' | 'footnote' | null>(null);
+  const [convertingSelectionMode, setConvertingSelectionMode] = useState<'single' | 'split' | 'footnote' | 'comment' | null>(null);
   const [blockDropIndicator, setBlockDropIndicator] = useState<BlockDropIndicator | null>(null);
   const [linkPopoverNonce, setLinkPopoverNonce] = useState(0);
   const docIdRef = useRef(docId);
@@ -236,10 +265,24 @@ export function Editor({
   const lastSplitNonceRef = useRef<number>(0);
   const onSplitAtCursorRef = useRef(onSplitAtCursor);
   onSplitAtCursorRef.current = onSplitAtCursor;
+  const onRegisterSearchControllerRef = useRef(onRegisterSearchController);
+  onRegisterSearchControllerRef.current = onRegisterSearchController;
   const dismissedSlashPosRef = useRef<number | null>(null);
   const knownBlockIdsRef = useRef<Set<string>>(new Set(blocks.map((b) => b.id)));
   const knownEntitiesRef = useRef<Map<string, Entity>>(new Map(entities.map((e) => [e.id, e])));
+  const knownEntityIdsRef = knownEntitiesRef; // keep naming alignment cleanly
   const knownFootnoteIdsRef = useRef<Set<string>>(new Set(footnotes.map((f) => f.id)));
+  const knownCommentIdsRef = useRef<Set<string>>(new Set(comments.map((c) => c.id)));
+  const lastFocusCommentNonceRef = useRef<number>(0);
+
+  const commentMap = useMemo(() => {
+    const map = new Map<string, EditorialComment>();
+    for (const c of localComments) map.set(c.id, c);
+    for (const c of comments) map.set(c.id, c);
+    return map;
+  }, [comments, localComments]);
+  const commentMapRef = useRef(commentMap);
+  commentMapRef.current = commentMap;
 
   const entityMap = useMemo(() => {
     const map = new Map<string, Entity>();
@@ -312,6 +355,14 @@ export function Editor({
           description: 'Attach a spot footnote at cursor (deletes safely without touching prose)',
           keywords: ['footnote', 'note', 'citation', 'reference', 'fußnote'],
           icon: <MessageSquareQuote size={14} />,
+        },
+        {
+          id: 'comment',
+          command: '/comment',
+          title: 'Comment / TODO',
+          description: 'Attach a private editorial comment or TODO note (never exports)',
+          keywords: ['comment', 'todo', 'note', 'review', 'kommentar', 'notiz'],
+          icon: <MessageSquarePlus size={14} />,
         }
       );
     }
@@ -531,6 +582,7 @@ export function Editor({
       BlockRefExtension,
       FootnoteAnchorMark,
       FootnoteRefExtension,
+      CommentAnchorMark,
       SmartTypographyExtension.configure({
         enabledRef: smartTypoEnabledRef,
         presetRef: smartTypoPresetRef,
@@ -842,9 +894,10 @@ export function Editor({
   }, [editor, splitTriggerNonce, performSplitAtCursor]);
 
   useEffect(() => {
-    if (!onRegisterSearchController) return;
+    const register = onRegisterSearchControllerRef.current;
+    if (!register) return;
     if (!editor || editor.isDestroyed) {
-      onRegisterSearchController(null);
+      register(null);
       return;
     }
 
@@ -936,11 +989,11 @@ export function Editor({
       },
     };
 
-    onRegisterSearchController(controller);
+    onRegisterSearchControllerRef.current?.(controller);
     return () => {
-      onRegisterSearchController(null);
+      onRegisterSearchControllerRef.current?.(null);
     };
-  }, [editor, docId, onRegisterSearchController]);
+  }, [editor, docId]);
 
   const executeSlashCommand = async (cmd: SlashCommandDef) => {
     if (!editor) return;
@@ -962,6 +1015,10 @@ export function Editor({
       }
       case 'footnote': {
         await createFootnoteAtSelectionRef.current();
+        break;
+      }
+      case 'comment': {
+        await createCommentAtSelectionRef.current();
         break;
       }
       case 'character': {
@@ -1466,6 +1523,147 @@ export function Editor({
   const createFootnoteAtSelectionRef = useRef<() => Promise<void>>(async () => {});
   createFootnoteAtSelectionRef.current = createFootnoteAtSelection;
 
+  const createCommentAtSelection = useCallback(async () => {
+    if (!editor || convertingSelectionMode || !allowBlockInsertion) return;
+    let { empty, from, to } = editor.state.selection;
+    const { $from } = editor.state.selection;
+
+    if (empty && $from.parent.isTextblock) {
+      const parentStart = $from.start();
+      const parentText = $from.parent.textContent;
+      let startOff = $from.parentOffset;
+      let endOff = $from.parentOffset;
+      while (startOff > 0 && /\S/.test(parentText[startOff - 1])) startOff--;
+      while (endOff < parentText.length && /\S/.test(parentText[endOff])) endOff++;
+      if (endOff > startOff) {
+        from = parentStart + startOff;
+        to = parentStart + endOff;
+        empty = false;
+      }
+    }
+
+    let anchorText = '';
+    if (!empty) {
+      const extracted = extractSelectionToTipTapDoc(editor, entityMapRef.current, blockMapRef.current);
+      anchorText =
+        extracted?.plainText ||
+        editor.state.doc.textBetween(from, to, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    setConvertingSelectionMode('comment');
+    try {
+      const { comment } = await api.createComment(projectId, { anchorText: anchorText || 'Note' });
+      setLocalComments((prev) => [...prev.filter((c) => c.id !== comment.id), comment]);
+      broadcastLocalSync(projectId, 'comments');
+
+      if (!empty) {
+        editor
+          .chain()
+          .focus()
+          .setTextSelection({ from, to })
+          .setMark('commentAnchor', {
+            commentId: comment.id,
+            color: comment.color,
+            resolved: comment.resolved,
+          })
+          .run();
+      } else {
+        const insertFrom = editor.state.selection.from;
+        const placeholderText = '[Note]';
+        editor
+          .chain()
+          .focus()
+          .insertContentAt(insertFrom, {
+            type: 'text',
+            text: placeholderText,
+            marks: [
+              {
+                type: 'commentAnchor',
+                attrs: {
+                  commentId: comment.id,
+                  color: comment.color,
+                  resolved: comment.resolved,
+                },
+              },
+            ],
+          })
+          .run();
+      }
+
+      window.requestAnimationFrame(() => {
+        if (!editor.isDestroyed) {
+          const el = editor.view.dom.querySelector(`[data-comment-id="${comment.id}"]`);
+          if (el instanceof HTMLElement) {
+            const rect = el.getBoundingClientRect();
+            setActiveCommentPopover({
+              commentId: comment.id,
+              rect: { left: rect.left, top: rect.top, bottom: rect.bottom },
+            });
+          }
+        }
+      });
+
+      setSelectionBlockAction(null);
+      await onCommentUpdated?.();
+    } finally {
+      setConvertingSelectionMode(null);
+    }
+  }, [editor, convertingSelectionMode, allowBlockInsertion, projectId, onCommentUpdated]);
+
+  const createCommentAtSelectionRef = useRef<() => Promise<void>>(async () => {});
+  createCommentAtSelectionRef.current = createCommentAtSelection;
+
+  // Sync comment deletion and color/resolved attribute changes into active editor
+  useEffect(() => {
+    const currentIds = new Set(comments.map((c) => c.id));
+    const removedIds = new Set<string>();
+    for (const prevId of knownCommentIdsRef.current) {
+      if (!currentIds.has(prevId)) removedIds.add(prevId);
+    }
+    knownCommentIdsRef.current = currentIds;
+
+    if (removedIds.size > 0 || currentIds.size > 0) {
+      setLocalComments((prev) =>
+        prev.filter((c) => !removedIds.has(c.id) && !currentIds.has(c.id))
+      );
+    }
+
+    if (editor && !editor.isDestroyed) {
+      for (const rid of removedIds) {
+        stripCommentMarkFromEditor(editor, rid);
+        setActiveCommentPopover((prev) => (prev?.commentId === rid ? null : prev));
+      }
+      for (const c of comments) {
+        updateCommentMarkAttrsInEditor(editor, c.id, {
+          color: c.color,
+          resolved: c.resolved,
+        });
+      }
+    }
+  }, [comments, editor]);
+
+  // Handle click/jump from Inspector panel to a comment inside this editor
+  useEffect(() => {
+    if (!focusCommentRequest || !editor || editor.isDestroyed) return;
+    if (focusCommentRequest.nonce === lastFocusCommentNonceRef.current) return;
+    lastFocusCommentNonceRef.current = focusCommentRequest.nonce;
+
+    const targetId = focusCommentRequest.commentId;
+    const timer = window.setTimeout(() => {
+      if (editor.isDestroyed) return;
+      const el = editor.view.dom.querySelector(`[data-comment-id="${targetId}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const rect = el.getBoundingClientRect();
+        setActiveCommentPopover({
+          commentId: targetId,
+          rect: { left: rect.left, top: rect.top, bottom: rect.bottom },
+        });
+      }
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [focusCommentRequest, editor]);
+
   const handleConsumeAutoEditBlock = useCallback((id: string) => {
     setAutoEditBlockId((prev) => (prev === id ? null : prev));
   }, []);
@@ -1550,10 +1748,62 @@ export function Editor({
           setPickerMode('block');
         }}
         onCreateFootnote={allowBlockInsertion ? () => void createFootnoteAtSelection() : undefined}
+        onCreateComment={allowBlockInsertion ? () => void createCommentAtSelection() : undefined}
         openLinkPopoverNonce={linkPopoverNonce}
       />
 
-      <EditorContent editor={editor} />
+      <div
+        onClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          const anchor = target?.closest?.('span[data-comment-id]');
+          if (anchor instanceof HTMLElement && anchor.dataset.commentId) {
+            const cid = anchor.dataset.commentId;
+            if (commentMapRef.current.has(cid)) {
+              const rect = anchor.getBoundingClientRect();
+              setActiveCommentPopover({
+                commentId: cid,
+                rect: { left: rect.left, top: rect.top, bottom: rect.bottom },
+              });
+            }
+          }
+        }}
+      >
+        <EditorContent editor={editor} />
+      </div>
+
+      {activeCommentPopover && (() => {
+        const cObj = commentMap.get(activeCommentPopover.commentId);
+        if (!cObj) return null;
+        return (
+          <InlineCommentPopover
+            projectId={projectId}
+            comment={cObj}
+            anchorRect={activeCommentPopover.rect}
+            onSaved={async (updated) => {
+              setLocalComments((prev) => [...prev.filter((x) => x.id !== updated.id), updated]);
+              if (editor && !editor.isDestroyed) {
+                updateCommentMarkAttrsInEditor(editor, updated.id, {
+                  color: updated.color,
+                  resolved: updated.resolved,
+                });
+              }
+              await onCommentUpdated?.();
+            }}
+            onClose={() => setActiveCommentPopover(null)}
+            onDelete={async () => {
+              const cid = cObj.id;
+              setActiveCommentPopover(null);
+              if (editor && !editor.isDestroyed) {
+                stripCommentMarkFromEditor(editor, cid);
+              }
+              await api.deleteComment(projectId, cid);
+              setLocalComments((prev) => prev.filter((x) => x.id !== cid));
+              broadcastLocalSync(projectId, 'comments');
+              await onCommentUpdated?.();
+            }}
+          />
+        );
+      })()}
 
       {blockDropIndicator && (
         <div
@@ -1581,6 +1831,7 @@ export function Editor({
           onConvertSingle={() => void convertSelectionToBlock('single')}
           onConvertSplit={() => void convertSelectionToBlock('split')}
           onCreateFootnote={() => void createFootnoteAtSelection()}
+          onCreateComment={() => void createCommentAtSelection()}
           onDismiss={() => setSelectionBlockAction(null)}
         />
       )}

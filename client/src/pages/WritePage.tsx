@@ -16,6 +16,7 @@ import {
   ScrollText,
   FileText,
   BookOpen,
+  ClipboardList,
   Moon,
   Plus,
   FolderPlus,
@@ -36,6 +37,7 @@ import {
   ImportReport,
   PageStartRule,
   SectionRole,
+  SectionStatus,
   SpecialPageKind,
   TemplateDetail,
   TipTapNode,
@@ -77,7 +79,20 @@ export function WritePage() {
   const { projectId, docId } = useParams<{ projectId: string; docId?: string }>();
   const navigate = useNavigate();
   const { t, settings: appSettings, updateSettings } = useI18n();
-  const { project, entities, blocks, footnotes, footnoteLocations, entityUsage, blockUsage, loading, error, refreshAll } = useProjectSync(projectId);
+  const {
+    project,
+    entities,
+    blocks,
+    footnotes,
+    footnoteLocations,
+    comments,
+    commentLocations,
+    entityUsage,
+    blockUsage,
+    loading,
+    error,
+    refreshAll,
+  } = useProjectSync(projectId);
 
   const [docsMap, setDocsMap] = useState<Record<string, DocumentData>>({});
   const [docsLoaded, setDocsLoaded] = useState(false);
@@ -85,7 +100,7 @@ export function WritePage() {
   const [viewMode, setViewMode] = useState<'continuous' | 'single' | 'print'>('continuous');
   const [dockState, setDockState] = useState<DockState>(loadInitialDockState);
   const [leftTab, setLeftTab] = useState<PanelKey>('structure');
-  const [rightTab, setRightTab] = useState<PanelKey>('blocks');
+  const [rightTab, setRightTab] = useState<PanelKey>('inspector');
   const [draggingPanel, setDraggingPanel] = useState<PanelKey | null>(null);
   const [hoverSnapSide, setHoverSnapSide] = useState<'left' | 'right' | null>(null);
   const [blockDisplayMode, setBlockDisplayMode] = useState<BlockDisplayMode>(() => {
@@ -124,6 +139,11 @@ export function WritePage() {
   const [convertModalNode, setConvertModalNode] = useState<BinderNode | null>(null);
   const [splitTriggerNonce, setSplitTriggerNonce] = useState(0);
   const [focusTitleNodeId, setFocusTitleNodeId] = useState<string | null>(null);
+  const [focusCommentRequest, setFocusCommentRequest] = useState<{
+    docId: string;
+    commentId: string;
+    nonce: number;
+  } | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findScope, setFindScope] = useState<'doc' | 'manuscript'>('doc');
   const [findFocusNonce, setFindFocusNonce] = useState(0);
@@ -302,6 +322,14 @@ export function WritePage() {
     }
   }, [docId]);
 
+  const docStatusMap = useMemo(() => {
+    const map: Record<string, SectionStatus> = {};
+    for (const [dId, d] of Object.entries(docsMap)) {
+      if (d.status) map[dId] = d.status;
+    }
+    return map;
+  }, [docsMap]);
+
   const activeDocData =
     activeItem?.node.type === 'doc' ? docsMap[activeItem.node.id] ?? null : null;
 
@@ -309,6 +337,70 @@ export function WritePage() {
     if (!activeDocData) return 0;
     return countWordsSimple(tipTapToPreviewText(activeDocData.doc, entityMap));
   }, [activeDocData, entityMap]);
+
+  const handleUpdateDocMeta = useCallback(
+    async (
+      targetDocId: string,
+      patch: {
+        synopsis?: string;
+        notes?: string;
+        status?: SectionStatus;
+        wordTarget?: number | null;
+      }
+    ) => {
+      if (!projectId) return;
+      const body: Record<string, unknown> = {};
+      if (patch.synopsis !== undefined) body.synopsis = patch.synopsis;
+      if (patch.notes !== undefined) body.notes = patch.notes;
+      if (patch.status !== undefined) body.status = patch.status;
+      if (patch.wordTarget !== undefined) body.wordTarget = patch.wordTarget;
+
+      await api.saveDoc(projectId, targetDocId, body as Partial<DocumentData>);
+      setDocsMap((prev) => {
+        const cur = prev[targetDocId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [targetDocId]: {
+            ...cur,
+            ...(patch.synopsis !== undefined ? { synopsis: patch.synopsis } : {}),
+            ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.wordTarget !== undefined
+              ? { wordTarget: patch.wordTarget ?? undefined }
+              : {}),
+          },
+        };
+      });
+      broadcastLocalSync(projectId, 'doc');
+    },
+    [projectId]
+  );
+
+  const handleFocusComment = useCallback((targetDocId: string, commentId: string) => {
+    setFocusCommentRequest({ docId: targetDocId, commentId, nonce: Date.now() });
+    scrollToAndActivate(targetDocId, true);
+  }, []);
+
+  const handleSnapshotRestored = useCallback(
+    async (targetDocId: string, restoredDoc: DocumentData) => {
+      if (saveTimers.current[targetDocId]) {
+        window.clearTimeout(saveTimers.current[targetDocId]);
+        delete saveTimers.current[targetDocId];
+      }
+      dirtyDocs.current.delete(targetDocId);
+      setDocsMap((prev) => ({ ...prev, [targetDocId]: restoredDoc }));
+      setDocVersions((prev) => ({ ...prev, [targetDocId]: (prev[targetDocId] ?? 0) + 1 }));
+      if (projectId) {
+        broadcastLocalSync(projectId, 'doc');
+        broadcastLocalSync(projectId, 'snapshots');
+      }
+      await refreshAll();
+      setPreviewNonce((n) => n + 1);
+      setSaveState('saved');
+    },
+    [projectId, refreshAll]
+  );
 
   const handleUpdateProjectGoals = async (goals: WritingGoals) => {
     if (!projectId || !project) return;
@@ -403,6 +495,28 @@ export function WritePage() {
 
   const searchControllerRef = useRef<EditorSearchController | null>(null);
   searchControllerRef.current = searchController;
+
+  const handleRegisterSearchController = useCallback((ctrl: EditorSearchController | null) => {
+    setSearchController(ctrl);
+    if (ctrl && pendingFindJumpRef.current?.docId === ctrl.docId) {
+      const pending = pendingFindJumpRef.current;
+      pendingFindJumpRef.current = null;
+      setTimeout(() => {
+        ctrl.setHighlight({
+          query: pending.query,
+          matchCase: pending.matchCase,
+          wholeWord: pending.wholeWord,
+          regex: pending.regex,
+          activeIndex: pending.matchIndex,
+          scrollIntoView: true,
+        });
+      }, 40);
+    }
+  }, []);
+
+  const handleClearFocusTitle = useCallback(() => {
+    setFocusTitleNodeId(null);
+  }, []);
 
   const openFindPanel = useCallback((targetScope: 'doc' | 'manuscript') => {
     const sel = searchControllerRef.current?.getSelectedText() || window.getSelection()?.toString().trim() || '';
@@ -1068,6 +1182,17 @@ export function WritePage() {
             >
               <MessageSquareQuote size={14} /> Footnotes ({footnotes.length})
             </button>
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm ${dockState.inspector !== 'hidden' ? 'active-pill' : ''}`}
+              onClick={() => togglePanel('inspector')}
+              title={`Toggle Section Inspector (Notes, Comments & Snapshots) — currently ${dockState.inspector}`}
+            >
+              <ClipboardList size={14} /> Inspector
+              {comments.filter((c) => !c.resolved).length > 0
+                ? ` (${comments.filter((c) => !c.resolved).length})`
+                : ''}
+            </button>
           </div>
         }
         breadcrumb={
@@ -1170,9 +1295,16 @@ export function WritePage() {
           movePanel={movePanel}
           project={project}
           entities={entities}
+          entityMap={entityMap}
           blocks={blocks}
           footnotes={footnotes}
           footnoteLocations={footnoteLocations}
+          comments={comments}
+          commentLocations={commentLocations}
+          docStatusMap={docStatusMap}
+          activeDocData={activeDocData}
+          activeDocTitle={activeItem?.node.type === 'doc' ? activeItem.node.title : undefined}
+          activeDocWords={activeDocWords}
           entityUsage={entityUsage}
           blockUsage={blockUsage}
           effectiveActiveId={effectiveActiveId}
@@ -1200,6 +1332,10 @@ export function WritePage() {
           onInsertBlock={handleInsertBlockIntoActive}
           onInsertEntity={handleInsertEntityIntoActive}
           onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+          onFlushSaves={flushAllPendingSaves}
+          onUpdateDocMeta={handleUpdateDocMeta}
+          onFocusComment={handleFocusComment}
+          onSnapshotRestored={handleSnapshotRestored}
           onRefresh={refreshAll}
         />
 
@@ -1281,6 +1417,10 @@ export function WritePage() {
                     blockMap={blockMap}
                     footnotes={footnotes}
                     footnoteNumberMap={footnoteNumberMap}
+                    comments={comments}
+                    focusCommentRequest={
+                      focusCommentRequest?.docId === node.id ? focusCommentRequest : null
+                    }
                     blockDisplayMode={blockDisplayMode}
                     blockUsage={blockUsage}
                     entityUsage={entityUsage}
@@ -1322,27 +1462,11 @@ export function WritePage() {
                     onSplitAtCursor={handleSplitAtCursor}
                     onTriggerSplit={() => setSplitTriggerNonce((n) => n + 1)}
                     splitTriggerNonce={splitTriggerNonce}
-                    onRegisterSearchController={(ctrl) => {
-                      setSearchController(ctrl);
-                      if (ctrl && pendingFindJumpRef.current?.docId === ctrl.docId) {
-                        const pending = pendingFindJumpRef.current;
-                        pendingFindJumpRef.current = null;
-                        setTimeout(() => {
-                          ctrl.setHighlight({
-                            query: pending.query,
-                            matchCase: pending.matchCase,
-                            wholeWord: pending.wholeWord,
-                            regex: pending.regex,
-                            activeIndex: pending.matchIndex,
-                            scrollIntoView: true,
-                          });
-                        }, 40);
-                      }
-                    }}
+                    onRegisterSearchController={handleRegisterSearchController}
                     onMergeWithNext={(n) => void handleMergeWithNext(n)}
                     canMergeWithNext={Boolean(getNextMergeTarget(node.id))}
                     shouldFocusTitle={focusTitleNodeId === node.id}
-                    onClearFocusTitle={() => setFocusTitleNodeId(null)}
+                    onClearFocusTitle={handleClearFocusTitle}
                     onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
                     onScrollToAndActivate={scrollToAndActivate}
                     onScheduleDocSave={scheduleDocSave}
@@ -1421,9 +1545,16 @@ export function WritePage() {
           movePanel={movePanel}
           project={project}
           entities={entities}
+          entityMap={entityMap}
           blocks={blocks}
           footnotes={footnotes}
           footnoteLocations={footnoteLocations}
+          comments={comments}
+          commentLocations={commentLocations}
+          docStatusMap={docStatusMap}
+          activeDocData={activeDocData}
+          activeDocTitle={activeItem?.node.type === 'doc' ? activeItem.node.title : undefined}
+          activeDocWords={activeDocWords}
           entityUsage={entityUsage}
           blockUsage={blockUsage}
           effectiveActiveId={effectiveActiveId}
@@ -1451,6 +1582,10 @@ export function WritePage() {
           onInsertBlock={handleInsertBlockIntoActive}
           onInsertEntity={handleInsertEntityIntoActive}
           onNavigateToDoc={(dId) => scrollToAndActivate(dId, true)}
+          onFlushSaves={flushAllPendingSaves}
+          onUpdateDocMeta={handleUpdateDocMeta}
+          onFocusComment={handleFocusComment}
+          onSnapshotRestored={handleSnapshotRestored}
           onRefresh={refreshAll}
         />
 

@@ -9,6 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import AdmZip from 'adm-zip';
 import { setupTestEnv } from './helpers/testEnv.js';
 
 const env = await setupTestEnv();
@@ -17,14 +18,23 @@ const {
   createProject,
   createBinderNode,
   loadProject,
+  loadAllDocs,
   loadDoc,
   saveDoc,
   saveBlock,
   loadBlock,
+  loadBlocks,
   upsertEntity,
+  loadEntities,
   saveFootnote,
+  createDocSnapshot,
+  listDocSnapshots,
 } = await import('../storage/projectStore.js');
 const { createApp } = await import('../app.js');
+const { ensureStarterTemplates, loadTemplate } = await import('../latex/templates.js');
+const { serializeProjectToLatex } = await import('../latex/serializer.js');
+const { serializeProjectToPrintHtml } = await import('../print/htmlPrintEngine.js');
+const { compileProjectToEpub } = await import('../epub/compiler.js');
 
 async function startTestServer() {
   const app = createApp();
@@ -343,6 +353,407 @@ test('28. AppSettings theme/typewriter/smartTypography & project goals/status/wo
     const reloadedDoc = await loadDoc(project.id, docId);
     assert.equal(reloadedDoc.status, 'revised');
     assert.equal(reloadedDoc.wordTarget, 2500);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('29. Snapshots / Version History: manual, daily auto, safety triggers, auto-pruning & undoable restore', async () => {
+  const project = await createProject({ title: 'Snapshots Test', author: 'Test', withStarterDoc: false });
+  const { node: sec1 } = await createBinderNode(project.id, { title: 'Chapter One', type: 'doc' });
+
+  await saveDoc(project.id, {
+    id: sec1.id,
+    doc: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Original alpha text.' }] }],
+    },
+    synopsis: 'Alpha synopsis',
+    notes: 'Alpha notes',
+    status: 'draft',
+    wordTarget: 1200,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // 1. Manual snapshot
+    const manualRes = await fetch(`${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'First milestone' }),
+    });
+    assert.equal(manualRes.status, 201);
+    const { snapshot: manualSnap } = (await manualRes.json()) as {
+      snapshot: { id: string; label: string; auto?: boolean; wordCount: number };
+    };
+    assert.equal(manualSnap.label, 'First milestone');
+    assert.ok(!manualSnap.auto);
+    assert.equal(manualSnap.wordCount, 3);
+
+    // 2. Daily auto-snapshot on first edit via PUT /docs/:docId
+    const edit1Res = await fetch(`${baseUrl}/api/projects/${project.id}/docs/${sec1.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        doc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Updated beta text.' }] }],
+        },
+      }),
+    });
+    assert.equal(edit1Res.status, 200);
+
+    const list1 = (await (await fetch(`${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots`)).json()) as {
+      snapshots: Array<{ id: string; label: string; auto?: boolean }>;
+    };
+    const dailySnaps = list1.snapshots.filter((s) => s.auto === true && s.label.startsWith('Daily — '));
+    assert.equal(dailySnaps.length, 1);
+    const dailyDetailRes = await fetch(
+      `${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots/${dailySnaps[0].id}`
+    );
+    assert.equal(dailyDetailRes.status, 200);
+    const dailyDetail = (await dailyDetailRes.json()) as {
+      snapshot: { doc: { content?: Array<{ content?: Array<{ text?: string }> }> } };
+    };
+    assert.equal(dailyDetail.snapshot.doc.content?.[0]?.content?.[0]?.text, 'Original alpha text.');
+
+    // 3. Second edit same day does NOT duplicate daily snapshot
+    const edit2Res = await fetch(`${baseUrl}/api/projects/${project.id}/docs/${sec1.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        doc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Third gamma text.' }] }],
+        },
+      }),
+    });
+    assert.equal(edit2Res.status, 200);
+    const list2 = (await (await fetch(`${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots`)).json()) as {
+      snapshots: Array<{ id: string; label: string; auto?: boolean }>;
+    };
+    assert.equal(list2.snapshots.filter((s) => s.auto === true && s.label.startsWith('Daily — ')).length, 1);
+
+    // 4. Replace All creates "Before Replace All" safety snapshot
+    const replaceRes = await fetch(`${baseUrl}/api/projects/${project.id}/replace`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'gamma', replacement: 'delta' }),
+    });
+    assert.equal(replaceRes.status, 200);
+    const list3 = (await (await fetch(`${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots`)).json()) as {
+      snapshots: Array<{ id: string; label: string; auto?: boolean }>;
+    };
+    assert.ok(list3.snapshots.some((s) => s.auto === true && s.label === 'Before Replace All'));
+
+    // 5. Split & Merge safety snapshots
+    const splitRes = await fetch(`${baseUrl}/api/projects/${project.id}/nodes/${sec1.id}/split`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        beforeDoc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Third' }] }],
+        },
+        afterDoc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'delta text.' }] }],
+        },
+      }),
+    });
+    assert.equal(splitRes.status, 201);
+    const splitBody = (await splitRes.json()) as { newNode: { id: string } };
+    const list4 = (await (await fetch(`${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots`)).json()) as {
+      snapshots: Array<{ id: string; label: string; auto?: boolean }>;
+    };
+    assert.ok(list4.snapshots.some((s) => s.auto === true && s.label === 'Before split'));
+
+    const mergeRes = await fetch(`${baseUrl}/api/projects/${project.id}/nodes/${sec1.id}/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetDocId: splitBody.newNode.id }),
+    });
+    assert.equal(mergeRes.status, 200);
+    const list5 = (await (await fetch(`${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots`)).json()) as {
+      snapshots: Array<{ id: string; label: string; auto?: boolean }>;
+    };
+    assert.ok(list5.snapshots.some((s) => s.auto === true && s.label === 'Before merge'));
+
+    // 6. Undoable Restore
+    const restoreRes = await fetch(
+      `${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots/${manualSnap.id}/restore`,
+      { method: 'POST' }
+    );
+    assert.equal(restoreRes.status, 200);
+    const restoreBody = (await restoreRes.json()) as {
+      backupSnapshot: { label: string; auto?: boolean };
+    };
+    assert.equal(restoreBody.backupSnapshot.label, 'Before restore');
+    assert.equal(restoreBody.backupSnapshot.auto, true);
+
+    const restoredDoc = await loadDoc(project.id, sec1.id);
+    assert.equal(restoredDoc.doc.content?.[0]?.content?.[0]?.text, 'Original alpha text.');
+    assert.equal(restoredDoc.synopsis, 'Alpha synopsis');
+    assert.equal(restoredDoc.notes, 'Alpha notes');
+    assert.equal(restoredDoc.status, 'draft');
+    assert.equal(restoredDoc.wordTarget, 1200);
+
+    // 7. Auto-pruning (>20 auto snapshots) preserves manual snapshots
+    for (let i = 1; i <= 22; i += 1) {
+      await createDocSnapshot(project.id, sec1.id, { label: `Auto #${i}`, auto: true });
+    }
+    const afterPrune = await listDocSnapshots(project.id, sec1.id);
+    const autoCount = afterPrune.filter((s) => s.auto === true).length;
+    assert.equal(autoCount, 20);
+    assert.ok(afterPrune.some((s) => s.id === manualSnap.id && s.label === 'First milestone'));
+
+    // 8. Delete snapshot
+    const delRes = await fetch(
+      `${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots/${manualSnap.id}`,
+      { method: 'DELETE' }
+    );
+    assert.equal(delRes.status, 200);
+    const delBody = (await delRes.json()) as { ok: boolean };
+    assert.equal(delBody.ok, true);
+
+    const missingRes = await fetch(
+      `${baseUrl}/api/projects/${project.id}/docs/${sec1.id}/snapshots/${manualSnap.id}`
+    );
+    assert.equal(missingRes.status, 404);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('30. Inline Editorial Comments: CRUD, locations, strict non-printing across LaTeX/HTML/EPUB, non-destructive delete', async () => {
+  await ensureStarterTemplates();
+  const project = await createProject({ title: 'Comments Test', author: 'Test', withStarterDoc: false });
+  const { node: sec } = await createBinderNode(project.id, { title: 'Opening Scene', type: 'doc' });
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // 1. Create comment
+    const createRes = await fetch(`${baseUrl}/api/projects/${project.id}/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        anchorText: 'secret phrase',
+        body: 'TODO_DO_NOT_PRINT_CHECK_FACT',
+        color: 'rose',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { comment } = (await createRes.json()) as {
+      comment: { id: string; color: string; resolved: boolean };
+    };
+    assert.equal(comment.color, 'rose');
+    assert.equal(comment.resolved, false);
+
+    // 2. Attach commentAnchor mark in doc
+    await saveDoc(project.id, {
+      id: sec.id,
+      synopsis: '',
+      notes: '',
+      updatedAt: new Date().toISOString(),
+      doc: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Before ' },
+              {
+                type: 'text',
+                text: 'secret phrase',
+                marks: [{ type: 'commentAnchor', attrs: { commentId: comment.id, color: 'rose', resolved: false } }],
+              },
+              { type: 'text', text: ' after.' },
+            ],
+          },
+        ],
+      },
+    });
+
+    // 3. Verify GET /comments + locations
+    const listRes = await fetch(`${baseUrl}/api/projects/${project.id}/comments`);
+    assert.equal(listRes.status, 200);
+    const listBody = (await listRes.json()) as {
+      comments: Array<{ id: string }>;
+      locations: Array<{ commentId: string; docId: string }>;
+    };
+    assert.ok(listBody.comments.some((c) => c.id === comment.id));
+    const loc = listBody.locations.find((l) => l.commentId === comment.id);
+    assert.ok(loc);
+    assert.equal(loc.docId, sec.id);
+
+    // 4. Update comment (resolve + change color & body)
+    const updateRes = await fetch(`${baseUrl}/api/projects/${project.id}/comments/${comment.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        resolved: true,
+        body: 'TODO_DO_NOT_PRINT_UPDATED',
+        color: 'green',
+      }),
+    });
+    assert.equal(updateRes.status, 200);
+    const { comment: updatedComment } = (await updateRes.json()) as {
+      comment: { resolved: boolean; color: string; body: string };
+    };
+    assert.equal(updatedComment.resolved, true);
+    assert.equal(updatedComment.color, 'green');
+    assert.equal(updatedComment.body, 'TODO_DO_NOT_PRINT_UPDATED');
+
+    // 5. Strict non-printing check across LaTeX, Print HTML, and EPUB
+    const reloadedProject = await loadProject(project.id);
+    const docs = await loadAllDocs(project.id);
+    const entities = await loadEntities(project.id);
+    const blocks = await loadBlocks(project.id);
+    const { detail: tpl } = await loadTemplate('kdp-paperback-6x9');
+
+    const tex = serializeProjectToLatex(reloadedProject, docs, entities, blocks, tpl, { includeToc: false });
+    assert.ok(tex.includes('Before secret phrase after.'));
+    assert.ok(!tex.includes('TODO_DO_NOT_PRINT'));
+    assert.ok(!tex.includes('commentAnchor'));
+    assert.ok(!tex.includes(comment.id));
+
+    const html = serializeProjectToPrintHtml(reloadedProject, docs, entities, blocks, tpl, { includeToc: false });
+    assert.ok(html.includes('Before secret phrase after.'));
+    assert.ok(!html.includes('TODO_DO_NOT_PRINT'));
+    assert.ok(!html.includes('commentAnchor'));
+    assert.ok(!html.includes(comment.id));
+
+    const { epubBuffer } = await compileProjectToEpub(reloadedProject, docs, entities, blocks, tpl, {
+      includeToc: false,
+    });
+    const zip = new AdmZip(epubBuffer);
+    const allXhtml = zip
+      .getEntries()
+      .filter((e) => e.entryName.endsWith('.xhtml') || e.entryName.endsWith('.html'))
+      .map((e) => e.getData().toString('utf-8'))
+      .join('\n');
+    assert.ok(allXhtml.includes('Before secret phrase after.'));
+    assert.ok(!allXhtml.includes('TODO_DO_NOT_PRINT'));
+    assert.ok(!allXhtml.includes('commentAnchor'));
+    assert.ok(!allXhtml.includes(comment.id));
+
+    // 6. Non-destructive DELETE preserves prose and removes commentAnchor mark
+    const delRes = await fetch(`${baseUrl}/api/projects/${project.id}/comments/${comment.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    const delBody = (await delRes.json()) as {
+      deleted: boolean;
+      removedMarkers: number;
+      updatedDocIds: string[];
+    };
+    assert.equal(delBody.deleted, true);
+    assert.equal(delBody.removedMarkers, 1);
+    assert.deepEqual(delBody.updatedDocIds, [sec.id]);
+
+    const afterDeleteDoc = await loadDoc(project.id, sec.id);
+    const paraNodes = afterDeleteDoc.doc.content?.[0]?.content ?? [];
+    assert.equal(paraNodes.map((n) => n.text ?? '').join(''), 'Before secret phrase after.');
+    const middleNode = paraNodes.find((n) => n.text === 'secret phrase');
+    assert.ok(middleNode);
+    assert.ok(!middleNode.marks?.some((m) => m.type === 'commentAnchor'));
+
+    const missingCommentRes = await fetch(`${baseUrl}/api/projects/${project.id}/comments/${comment.id}`);
+    assert.equal(missingCommentRes.status, 404);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('31. Section Inspector Metadata: synopsis, notes, draft status & wordTarget round-trip across save, snapshot restore & merge', async () => {
+  const project = await createProject({ title: 'Inspector Metadata Test', author: 'Test', withStarterDoc: false });
+  const { node: d1 } = await createBinderNode(project.id, { title: 'Section 1', type: 'doc' });
+  const { node: d2 } = await createBinderNode(project.id, { title: 'Section 2', type: 'doc' });
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // 1. Save metadata on d1
+    const put1Res = await fetch(`${baseUrl}/api/projects/${project.id}/docs/${d1.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        synopsis: 'Chapter 1 summary',
+        notes: 'Check date 1499',
+        status: 'outline',
+        wordTarget: 1500,
+        doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Part A.' }] }] },
+      }),
+    });
+    assert.equal(put1Res.status, 200);
+
+    // 2. Take manual snapshot s1
+    const snapRes = await fetch(`${baseUrl}/api/projects/${project.id}/docs/${d1.id}/snapshots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'Outline State' }),
+    });
+    assert.equal(snapRes.status, 201);
+    const { snapshot: s1 } = (await snapRes.json()) as { snapshot: { id: string } };
+
+    // 3. Mutate d1 metadata
+    const put2Res = await fetch(`${baseUrl}/api/projects/${project.id}/docs/${d1.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        status: 'final',
+        wordTarget: 3000,
+        synopsis: 'Changed',
+        notes: 'Changed notes',
+      }),
+    });
+    assert.equal(put2Res.status, 200);
+    const mutated = await loadDoc(project.id, d1.id);
+    assert.equal(mutated.status, 'final');
+    assert.equal(mutated.wordTarget, 3000);
+    assert.equal(mutated.synopsis, 'Changed');
+    assert.equal(mutated.notes, 'Changed notes');
+
+    // 4. Restore s1 & verify metadata restored
+    const restoreRes = await fetch(`${baseUrl}/api/projects/${project.id}/docs/${d1.id}/snapshots/${s1.id}/restore`, {
+      method: 'POST',
+    });
+    assert.equal(restoreRes.status, 200);
+    const restored = await loadDoc(project.id, d1.id);
+    assert.equal(restored.status, 'outline');
+    assert.equal(restored.wordTarget, 1500);
+    assert.equal(restored.synopsis, 'Chapter 1 summary');
+    assert.equal(restored.notes, 'Check date 1499');
+
+    // 5. Save d2 & merge d1 + d2
+    const putD2Res = await fetch(`${baseUrl}/api/projects/${project.id}/docs/${d2.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        synopsis: 'Chapter 2 summary',
+        notes: 'Add quote',
+        status: 'draft',
+        wordTarget: 800,
+        doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Part B.' }] }] },
+      }),
+    });
+    assert.equal(putD2Res.status, 200);
+
+    const mergeRes = await fetch(`${baseUrl}/api/projects/${project.id}/nodes/${d1.id}/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetDocId: d2.id }),
+    });
+    assert.equal(mergeRes.status, 200);
+    const { mergedDoc } = (await mergeRes.json()) as {
+      mergedDoc: { status?: string; wordTarget?: number; synopsis: string; notes: string };
+    };
+    assert.equal(mergedDoc.status, 'outline');
+    assert.equal(mergedDoc.wordTarget, 1500);
+    assert.ok(mergedDoc.synopsis.includes('Chapter 1 summary'));
+    assert.ok(mergedDoc.synopsis.includes('Chapter 2 summary'));
+    assert.ok(mergedDoc.notes.includes('Check date 1499'));
+    assert.ok(mergedDoc.notes.includes('Add quote'));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

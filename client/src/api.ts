@@ -7,10 +7,12 @@
  */
 
 import { blocksApi } from './api/blocks';
+import { commentsApi } from './api/comments';
 import { entitiesApi } from './api/entities';
 import { footnotesApi } from './api/footnotes';
 import { projectsApi } from './api/projects';
 import { publishApi } from './api/publish';
+import { snapshotsApi } from './api/snapshots';
 import { templatesApi } from './api/templates';
 
 export type { SystemFontsResponse } from './api/http';
@@ -22,6 +24,8 @@ export const api = {
   ...entitiesApi,
   ...blocksApi,
   ...footnotesApi,
+  ...commentsApi,
+  ...snapshotsApi,
   ...templatesApi,
   ...publishApi,
 };

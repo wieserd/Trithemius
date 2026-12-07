@@ -15,6 +15,7 @@ import {
   BookZone,
   ContentBlock,
   DocumentData,
+  EditorialComment,
   Entity,
   EntityInsertSpec,
   Footnote,
@@ -71,6 +72,8 @@ interface WriteSectionItemProps {
   blockMap: Map<string, ContentBlock>;
   footnotes: Footnote[];
   footnoteNumberMap: Map<string, number>;
+  comments: EditorialComment[];
+  focusCommentRequest?: { commentId: string; nonce: number } | null;
   blockDisplayMode: BlockDisplayMode;
   blockUsage: Record<string, UsageStat>;
   entityUsage: Record<string, UsageStat>;
@@ -147,6 +150,8 @@ export function WriteSectionItem({
   blockMap,
   footnotes,
   footnoteNumberMap,
+  comments,
+  focusCommentRequest = null,
   blockDisplayMode,
   blockUsage,
   entityUsage,
@@ -732,6 +737,8 @@ export function WriteSectionItem({
             blocks={blocks}
             footnotes={footnotes}
             footnoteNumbers={footnoteNumberMap}
+            comments={comments}
+            focusCommentRequest={isActive ? focusCommentRequest : null}
             blockDisplayMode={blockDisplayMode}
             onChangeBlockDisplayMode={onChangeBlockDisplayMode}
             blockUsage={blockUsage}
@@ -750,6 +757,7 @@ export function WriteSectionItem({
               await onRefreshAll();
               onBumpPreviewNonce();
             }}
+            onCommentUpdated={onRefreshAll}
             onBlockMovedFromOtherDoc={(srcDocId, blkId, occIdx) =>
               onRemoveBlockRefFromDoc(srcDocId, blkId, occIdx)
             }

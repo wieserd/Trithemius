@@ -14,11 +14,13 @@ import { fileURLToPath } from 'url';
 import { registerAddonRoutes } from './routes/addons.routes.js';
 import { registerBinderRoutes } from './routes/binder.routes.js';
 import { registerBlockRoutes } from './routes/blocks.routes.js';
+import { registerCommentRoutes } from './routes/comments.routes.js';
 import { registerEntityRoutes } from './routes/entities.routes.js';
 import { registerExportRoutes } from './routes/export.routes.js';
 import { registerFootnoteRoutes } from './routes/footnotes.routes.js';
 import { registerImportRoutes } from './routes/import.routes.js';
 import { registerProjectRoutes } from './routes/projects.routes.js';
+import { registerSnapshotRoutes } from './routes/snapshots.routes.js';
 import { registerSystemRoutes } from './routes/system.routes.js';
 import { registerTemplateRoutes } from './routes/templates.routes.js';
 
@@ -35,6 +37,8 @@ export function createApp() {
   registerEntityRoutes(app);
   registerBlockRoutes(app);
   registerFootnoteRoutes(app);
+  registerCommentRoutes(app);
+  registerSnapshotRoutes(app);
   registerTemplateRoutes(app);
   registerExportRoutes(app);
   registerImportRoutes(app);

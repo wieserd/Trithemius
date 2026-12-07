@@ -15,5 +15,7 @@ export * from './binderStore.js';
 export * from './entityStore.js';
 export * from './blockStore.js';
 export * from './footnoteStore.js';
+export * from './snapshotStore.js';
+export * from './commentStore.js';
 export * from './usageAndSearch.js';
 export * from './findReplace.js';
