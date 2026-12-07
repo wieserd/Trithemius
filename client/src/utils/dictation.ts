@@ -165,6 +165,32 @@ export async function startDictationSession(
 
   let manualStop = false;
   let lastEmittedFinal = '';
+  let lastInterim = '';
+  let pauseTimer: number | null = null;
+
+  const clearPauseTimer = () => {
+    if (pauseTimer !== null) {
+      window.clearTimeout(pauseTimer);
+      pauseTimer = null;
+    }
+  };
+
+  const schedulePauseFinalize = () => {
+    clearPauseTimer();
+    pauseTimer = window.setTimeout(() => {
+      pauseTimer = null;
+      const pending = lastInterim.trim();
+      if (!pending || manualStop) return;
+      lastInterim = '';
+      lastEmittedFinal = pending;
+      onEvent({ phase: 'final', text: pending, locale: opts.locale, onDevice: false });
+      try {
+        rec.stop();
+      } catch {
+        // onend will restart while !manualStop
+      }
+    }, 3000);
+  };
 
   rec.onstart = () => {
     onEvent({ phase: 'started', locale: opts.locale, onDevice: false });
@@ -177,6 +203,8 @@ export async function startDictationSession(
       const chunk = res[0]?.transcript ?? '';
       if (!chunk) continue;
       if (res.isFinal) {
+        clearPauseTimer();
+        lastInterim = '';
         const trimmed = chunk.trim();
         if (trimmed && trimmed !== lastEmittedFinal) {
           lastEmittedFinal = trimmed;
@@ -186,12 +214,19 @@ export async function startDictationSession(
         interimText += chunk;
       }
     }
-    if (interimText.trim()) {
-      onEvent({ phase: 'partial', text: interimText.trim(), locale: opts.locale, onDevice: false });
+    const cleanInterim = interimText.trim();
+    if (cleanInterim) {
+      const changed = cleanInterim !== lastInterim;
+      lastInterim = cleanInterim;
+      onEvent({ phase: 'partial', text: cleanInterim, locale: opts.locale, onDevice: false });
+      if (changed || pauseTimer === null) {
+        schedulePauseFinalize();
+      }
     }
   };
 
   rec.onerror = (ev) => {
+    clearPauseTimer();
     const code = ev.error || 'unknown';
     if (code === 'aborted' && manualStop) return;
     if (code === 'no-speech' && !manualStop) return;
@@ -202,6 +237,7 @@ export async function startDictationSession(
   };
 
   rec.onend = () => {
+    clearPauseTimer();
     if (!manualStop) {
       // Auto-restart Web Speech recognition cleanly until stopped
       try {
@@ -219,6 +255,7 @@ export async function startDictationSession(
   return {
     stop: async () => {
       manualStop = true;
+      clearPauseTimer();
       try {
         rec.stop();
       } catch {
@@ -226,6 +263,88 @@ export async function startDictationSession(
       }
     },
   };
+}
+
+export class LiveDictationCursor {
+  private range: { from: number; to: number } | null = null;
+  private hadLeadingSpace = false;
+
+  hasActiveRange(): boolean {
+    return this.range !== null;
+  }
+
+  mapThroughTransaction(tr: { mapping: { map: (pos: number, assoc?: number) => number } }): void {
+    if (!this.range) return;
+    const from = tr.mapping.map(this.range.from, 1);
+    const to = tr.mapping.map(this.range.to, -1);
+    if (to < from) {
+      this.range = null;
+      this.hadLeadingSpace = false;
+    } else {
+      this.range = { from, to };
+    }
+  }
+
+  updatePartial(editor: TipTapEditor, rawText: string): void {
+    if (editor.isDestroyed) return;
+    const cleaned = rawText.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return;
+
+    const docSize = editor.state.doc.content.size;
+    let from: number;
+    let to: number;
+
+    if (!this.range) {
+      from = editor.state.selection.from;
+      to = editor.state.selection.to;
+      const { $from } = editor.state.selection;
+      const parentTextBefore = $from.parent.isTextblock
+        ? $from.parent.textBetween(0, $from.parentOffset, '\uFFFC', '\uFFFC')
+        : '';
+      const lastChar = parentTextBefore.slice(-1);
+      this.hadLeadingSpace = parentTextBefore.length > 0 && !/[\s(\[„“«»"']/.test(lastChar);
+    } else {
+      from = Math.max(0, Math.min(this.range.from, docSize));
+      to = Math.max(from, Math.min(this.range.to, docSize));
+    }
+
+    const needsSpace = this.hadLeadingSpace && !/^[.,;:!?)\]"”»…]/.test(cleaned.slice(0, 1));
+    const textToInsert = needsSpace ? ` ${cleaned}` : cleaned;
+
+    const tr = editor.state.tr
+      .insertText(textToInsert, from, to)
+      .setMeta('addToHistory', false)
+      .setMeta('trithemiusDictationPartial', true);
+    editor.view.dispatch(tr);
+    this.range = { from, to: from + textToInsert.length };
+  }
+
+  commitFinal(editor: TipTapEditor, rawText: string): void {
+    if (editor.isDestroyed) {
+      this.reset();
+      return;
+    }
+    if (this.range) {
+      const docSize = editor.state.doc.content.size;
+      const from = Math.max(0, Math.min(this.range.from, docSize));
+      const to = Math.max(from, Math.min(this.range.to, docSize));
+      if (to > from) {
+        const delTr = editor.state.tr
+          .delete(from, to)
+          .setMeta('addToHistory', false)
+          .setMeta('trithemiusDictationPartial', true);
+        editor.view.dispatch(delTr);
+      }
+      editor.commands.setTextSelection(from);
+      this.reset();
+    }
+    insertDictatedTextIntoEditor(editor, rawText);
+  }
+
+  reset(): void {
+    this.range = null;
+    this.hadLeadingSpace = false;
+  }
 }
 
 export function insertDictatedTextIntoEditor(editor: TipTapEditor, rawText: string): void {

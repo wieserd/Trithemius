@@ -21,9 +21,12 @@ final class DictationManager: NSObject {
     private var currentLocaleId: String = "en-US"
     private var preferOnDevice: Bool = true
     private var sessionId: String = ""
+    private var segmentId: String = ""
     private var isListening: Bool = false
     private var lastSegmentText: String = ""
     private var levelTick: Int = 0
+    private var pauseTimer: DispatchWorkItem?
+    private let pauseFinalizeDelay: TimeInterval = 3.0
 
     func capabilities() -> [String: Any] {
         let supportedCodes = ["de-DE", "en-US", "en-GB"]
@@ -85,7 +88,44 @@ final class DictationManager: NSObject {
         }
     }
 
+    private func cancelPauseTimer() {
+        pauseTimer?.cancel()
+        pauseTimer = nil
+    }
+
+    private func schedulePauseFinalize(activeSession: String, activeSegment: String, useOnDevice: Bool) {
+        cancelPauseTimer()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self,
+                  self.isListening,
+                  self.sessionId == activeSession,
+                  self.segmentId == activeSegment else { return }
+
+            let text = self.lastSegmentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+
+            self.emit([
+                "phase": "final",
+                "text": text,
+                "sessionId": activeSession,
+                "locale": self.currentLocaleId,
+                "onDevice": useOnDevice,
+            ])
+            self.lastSegmentText = ""
+            self.segmentId = ""
+            self.teardownAudioAndTask()
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                guard let self = self, self.isListening, self.sessionId == activeSession else { return }
+                self.beginRecognitionSegment(isRestart: true, completion: nil)
+            }
+        }
+        pauseTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + pauseFinalizeDelay, execute: work)
+    }
+
     private func teardownAudioAndTask() {
+        cancelPauseTimer()
         if audioEngine.isRunning {
             audioEngine.stop()
         }
@@ -109,6 +149,9 @@ final class DictationManager: NSObject {
 
         teardownAudioAndTask()
         speechRecognizer = recognizer
+
+        let activeSegment = UUID().uuidString
+        segmentId = activeSegment
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -171,23 +214,32 @@ final class DictationManager: NSObject {
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
-                guard let self = self, self.isListening, self.sessionId == activeSession else { return }
+                guard let self = self,
+                      self.isListening,
+                      self.sessionId == activeSession,
+                      self.segmentId == activeSegment else { return }
 
                 if let result = result {
                     let text = result.bestTranscription.formattedString
+                    let changed = text != self.lastSegmentText
                     self.lastSegmentText = text
                     if result.isFinal {
-                        self.emit([
-                            "phase": "final",
-                            "text": text,
-                            "sessionId": activeSession,
-                            "locale": self.currentLocaleId,
-                            "onDevice": useOnDevice,
-                        ])
+                        self.cancelPauseTimer()
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            self.emit([
+                                "phase": "final",
+                                "text": trimmed,
+                                "sessionId": activeSession,
+                                "locale": self.currentLocaleId,
+                                "onDevice": useOnDevice,
+                            ])
+                        }
                         self.lastSegmentText = ""
+                        self.segmentId = ""
                         if self.isListening {
                             self.teardownAudioAndTask()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
                                 guard let self = self, self.isListening, self.sessionId == activeSession else { return }
                                 self.beginRecognitionSegment(isRestart: true, completion: nil)
                             }
@@ -201,10 +253,18 @@ final class DictationManager: NSObject {
                             "locale": self.currentLocaleId,
                             "onDevice": useOnDevice,
                         ])
+                        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (changed || self.pauseTimer == nil) {
+                            self.schedulePauseFinalize(
+                                activeSession: activeSession,
+                                activeSegment: activeSegment,
+                                useOnDevice: useOnDevice
+                            )
+                        }
                     }
                 }
 
                 if let err = error {
+                    self.cancelPauseTimer()
                     let nsErr = err as NSError
                     let pending = self.lastSegmentText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !pending.isEmpty {
@@ -221,6 +281,7 @@ final class DictationManager: NSObject {
                     // Benign silence/segment-boundary codes while still listening: restart seamlessly
                     let benignCodes = [1110, 203, 216, 301]
                     if benignCodes.contains(nsErr.code) && self.isListening {
+                        self.segmentId = ""
                         self.teardownAudioAndTask()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                             guard let self = self, self.isListening, self.sessionId == activeSession else { return }
@@ -231,6 +292,7 @@ final class DictationManager: NSObject {
 
                     self.isListening = false
                     self.sessionId = ""
+                    self.segmentId = ""
                     self.teardownAudioAndTask()
                     self.emit([
                         "phase": "error",
@@ -267,8 +329,10 @@ final class DictationManager: NSObject {
         let pendingText = lastSegmentText.trimmingCharacters(in: .whitespacesAndNewlines)
         let prevLocale = currentLocaleId
 
+        cancelPauseTimer()
         isListening = false
         sessionId = ""
+        segmentId = ""
         lastSegmentText = ""
         teardownAudioAndTask()
 

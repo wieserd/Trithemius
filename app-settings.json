@@ -3,5 +3,10 @@
   "uiDensity": "comfortable",
   "editorFontSize": "normal",
   "defaultEditorFont": "serif",
-  "defaultWriteView": "continuous"
+  "defaultWriteView": "continuous",
+  "theme": "light",
+  "typewriterScroll": false,
+  "smartTypography": true,
+  "dictationEnabled": true,
+  "dictationLanguage": "de-DE"
 }

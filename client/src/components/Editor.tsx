@@ -68,7 +68,7 @@ import { broadcastLocalSync } from '../hooks/useProjectSync';
 import {
   DictationLocale,
   DictationSessionHandle,
-  insertDictatedTextIntoEditor,
+  LiveDictationCursor,
   isDictationSupported,
   resolveDictationLocale,
   startDictationSession,
@@ -244,11 +244,11 @@ export function Editor({
     resolveDictationLocale(appSettings.dictationLanguage, appSettings.language, preferredDictationLocale)
   );
   const [dictationActive, setDictationActive] = useState(false);
-  const [dictationInterim, setDictationInterim] = useState('');
   const [dictationLevel, setDictationLevel] = useState(0);
   const [dictationOnDevice, setDictationOnDevice] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const dictationSessionRef = useRef<DictationSessionHandle | null>(null);
+  const liveDictationRef = useRef<LiveDictationCursor>(new LiveDictationCursor());
   const dictationActiveRef = useRef(false);
   dictationActiveRef.current = dictationActive;
   const dictationVisibleRef = useRef(false);
@@ -886,7 +886,14 @@ export function Editor({
         return true;
       },
     },
-    onUpdate: ({ editor: ed }) => {
+    onUpdate: ({ editor: ed, transaction }) => {
+      if (transaction.getMeta('trithemiusDictationPartial')) {
+        return;
+      }
+      if (liveDictationRef.current.hasActiveRange()) {
+        liveDictationRef.current.mapThroughTransaction(transaction);
+      }
+
       const presentFootnoteRefs = new Set<string>();
       const anchorMarkType = ed.state.schema.marks.footnoteAnchor;
       const anchorHits: Array<{ footnoteId: string; from: number; to: number; mark: PMMark }> = [];
@@ -1756,7 +1763,6 @@ export function Editor({
       }
     }
     setDictationActive(false);
-    setDictationInterim('');
     setDictationLevel(0);
   }, []);
   stopDictationRef.current = stopDictation;
@@ -1766,8 +1772,8 @@ export function Editor({
       if (!editor || editor.isDestroyed) return;
       const targetLocale = localeOverride ?? dictationLocale;
       await stopDictation();
+      liveDictationRef.current.reset();
       setDictationError(null);
-      setDictationInterim('');
       setDictationLevel(0);
       editor.commands.focus();
 
@@ -1784,23 +1790,26 @@ export function Editor({
                 setDictationLevel(typeof ev.level === 'number' ? ev.level : 0);
                 break;
               case 'partial':
-                setDictationInterim(ev.text ?? '');
                 if (typeof ev.onDevice === 'boolean') setDictationOnDevice(ev.onDevice);
+                if (!editor.isDestroyed) {
+                  liveDictationRef.current.updatePartial(editor, ev.text ?? '');
+                }
                 break;
               case 'final':
-                setDictationInterim('');
-                if (ev.text && !editor.isDestroyed) {
-                  insertDictatedTextIntoEditor(editor, ev.text);
+                if (!editor.isDestroyed && ev.text) {
+                  liveDictationRef.current.commitFinal(editor, ev.text);
+                } else {
+                  liveDictationRef.current.reset();
                 }
                 break;
               case 'error':
+                liveDictationRef.current.reset();
                 setDictationError(ev.error || 'Dictation error.');
-                setDictationInterim('');
                 break;
               case 'stopped':
+                liveDictationRef.current.reset();
                 dictationSessionRef.current = null;
                 setDictationActive(false);
-                setDictationInterim('');
                 setDictationLevel(0);
                 break;
             }
@@ -1808,6 +1817,7 @@ export function Editor({
         );
         dictationSessionRef.current = session;
       } catch (err) {
+        liveDictationRef.current.reset();
         dictationSessionRef.current = null;
         setDictationActive(false);
         setDictationError(err instanceof Error ? err.message : String(err));
@@ -1951,10 +1961,9 @@ export function Editor({
               </span>
               {dictationOnDevice && <span className="dictation-offline-pill">Offline</span>}
               <span className="dictation-interim-text">
-                {dictationInterim ||
-                  (dictationLocale === 'de-DE'
-                    ? 'Sprich jetzt… (Esc zum Beenden)'
-                    : 'Listening — speak now… (Esc to stop)')}
+                {dictationLocale === 'de-DE'
+                  ? 'Nimmt auf · schreibt direkt am Cursor · übernimmt nach 3s Pause (Esc = Stop)'
+                  : 'Recording · typing live at cursor · finalizes after 3s pause (Esc = Stop)'}
               </span>
               <button
                 type="button"

@@ -90,7 +90,8 @@ Dock **Inspector** in either sidebar rail (right by default) for three section-a
 
 ## Speech-to-Text Dictation (German & English)
 
-- **Enabled by Default:** Click **Dictate** in the editor toolbar, press `⌘⇧D`, or run `/dictate` to dictate prose directly at your cursor (can be toggled off anytime in **App Settings**).
+- **Enabled by Default:** Click **Dictate** in the editor toolbar, press `⌘⇧D`, or run `/dictate` to dictate prose directly into your manuscript (can be toggled off anytime in **App Settings**).
+- **Live In-Manuscript Typing & 3s Auto-Finalize:** Spoken words stream directly at your cursor in real time and automatically lock in after a 3-second speaking pause while keeping recording continuously active until you press `Esc` or **Stop**.
 - **Native macOS Recognition:** Uses Apple `SFSpeechRecognizer` + `AVAudioEngine` with automatic punctuation and on-device offline recognition when supported by your Mac.
 - **Languages:** Supports **Deutsch (`de-DE`)**, **English US (`en-US`)**, and **English UK (`en-GB`)** — auto-selected from your UI/book language or switched live right from the toolbar.
 
