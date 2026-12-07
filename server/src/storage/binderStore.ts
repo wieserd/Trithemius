@@ -3,6 +3,7 @@ import {
   BinderNode,
   BookZone,
   ContinuationSeparator,
+  DocumentData,
   NodeType,
   PageStartRule,
   ProjectMeta,
@@ -24,7 +25,7 @@ import {
   getZoneList,
   walkBinder,
 } from './binderHelpers.js';
-import { saveDoc } from './docStore.js';
+import { loadDoc, saveDoc } from './docStore.js';
 import { loadProject, saveProject } from './projectMetaStore.js';
 
 export async function createBinderNode(
@@ -379,4 +380,122 @@ export async function batchUpdateBinderRole(
     });
   }
   return saveProject(project);
+}
+
+function normalizeDocRoot(node: TipTapNode | undefined): TipTapNode {
+  if (node && node.type === 'doc' && Array.isArray(node.content) && node.content.length > 0) {
+    return node;
+  }
+  return emptyDoc();
+}
+
+function isEmptyParagraph(node: TipTapNode): boolean {
+  if (node.type !== 'paragraph') return false;
+  if (!Array.isArray(node.content) || node.content.length === 0) return true;
+  return node.content.every((c) => c.type === 'text' && (!c.text || c.text === ''));
+}
+
+export async function splitBinderDoc(
+  projectId: string,
+  docId: string,
+  input: {
+    beforeDoc: TipTapNode;
+    afterDoc: TipTapNode;
+    newTitle?: string;
+  }
+): Promise<{ project: ProjectMeta; newNode: BinderNode; beforeDoc: DocumentData }> {
+  const project = await loadProject(projectId);
+  const found = findNodeAcrossZones(project, docId);
+  if (!found || found.node.type !== 'doc') {
+    throw new Error(`Document node not found: ${docId}`);
+  }
+
+  const existing = await loadDoc(projectId, docId);
+  const savedBefore = await saveDoc(projectId, {
+    id: docId,
+    doc: normalizeDocRoot(input.beforeDoc),
+    synopsis: existing.synopsis,
+    notes: existing.notes,
+    ...(existing.status ? { status: existing.status } : {}),
+    ...(existing.wordTarget ? { wordTarget: existing.wordTarget } : {}),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const baseTitle = found.node.title?.trim() || 'Untitled Section';
+  const newTitle = input.newTitle?.trim() || `${baseTitle} (Part 2)`;
+  const created = await createBinderNode(projectId, {
+    title: newTitle,
+    type: 'doc',
+    afterNodeId: docId,
+    doc: normalizeDocRoot(input.afterDoc),
+    includeInCompile: found.node.includeInCompile,
+    compileRole: found.node.compileRole,
+  });
+
+  return {
+    project: created.project,
+    newNode: created.node,
+    beforeDoc: savedBefore,
+  };
+}
+
+export async function mergeBinderDocs(
+  projectId: string,
+  firstDocId: string,
+  secondDocId: string
+): Promise<{ project: ProjectMeta; mergedDoc: DocumentData }> {
+  if (!firstDocId || !secondDocId || firstDocId === secondDocId) {
+    throw new Error('Two distinct document nodes are required to merge');
+  }
+  const project = await loadProject(projectId);
+  const firstFound = findNodeAcrossZones(project, firstDocId);
+  const secondFound = findNodeAcrossZones(project, secondDocId);
+  if (!firstFound || firstFound.node.type !== 'doc') {
+    throw new Error(`Document node not found: ${firstDocId}`);
+  }
+  if (!secondFound || secondFound.node.type !== 'doc') {
+    throw new Error(`Target document node not found: ${secondDocId}`);
+  }
+
+  const first = await loadDoc(projectId, firstDocId);
+  const second = await loadDoc(projectId, secondDocId);
+
+  const firstNodes = [...(first.doc?.content ?? [])];
+  const secondNodes = [...(second.doc?.content ?? [])];
+  while (firstNodes.length > 0 && secondNodes.length > 0 && isEmptyParagraph(firstNodes[firstNodes.length - 1])) {
+    firstNodes.pop();
+  }
+  while (firstNodes.length > 0 && secondNodes.length > 0 && isEmptyParagraph(secondNodes[0])) {
+    secondNodes.shift();
+  }
+  const combinedContent = [...firstNodes, ...secondNodes];
+  const mergedTipTap: TipTapNode = {
+    type: 'doc',
+    content: combinedContent.length > 0 ? combinedContent : [{ type: 'paragraph' }],
+  };
+
+  const mergedSynopsis = [first.synopsis, second.synopsis]
+    .map((s) => (s ?? '').trim())
+    .filter(Boolean)
+    .join('\n\n');
+  const mergedNotes = [first.notes, second.notes]
+    .map((s) => (s ?? '').trim())
+    .filter(Boolean)
+    .join('\n\n');
+
+  const mergedDoc = await saveDoc(projectId, {
+    id: firstDocId,
+    doc: mergedTipTap,
+    synopsis: mergedSynopsis,
+    notes: mergedNotes,
+    ...(first.status ? { status: first.status } : {}),
+    ...(first.wordTarget ? { wordTarget: first.wordTarget } : {}),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const updatedProject = await moveNodeToTrash(projectId, secondDocId);
+  return {
+    project: updatedProject,
+    mergedDoc,
+  };
 }

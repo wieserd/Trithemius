@@ -432,6 +432,64 @@ blockquote p {
 .glossary dd {
   margin: 0.2em 0 0 1.4em;
 }
+.entity-figure {
+  margin: 1.2em auto;
+  text-align: center;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.entity-figure img {
+  display: block;
+  margin: 0 auto;
+  height: auto;
+  max-height: 45vh;
+  border-radius: 3px;
+}
+.entity-figure.size-small img {
+  max-width: 35%;
+}
+.entity-figure.size-medium img {
+  max-width: 60%;
+}
+.entity-figure.size-full img {
+  max-width: 100%;
+}
+.entity-figure figcaption {
+  margin-top: 0.4em;
+  font-size: 0.85em;
+  font-style: italic;
+  opacity: 0.8;
+}
+.footnote-ref {
+  font-size: 0.72em;
+  vertical-align: super;
+  line-height: 0;
+  padding-left: 1px;
+  color: var(--book-accent-color);
+  text-decoration: none;
+}
+.book-footnotes {
+  margin-top: 1.8em;
+  padding-top: 0.8em;
+  border-top: 0.6pt solid #c8c0b4;
+  font-size: 0.85em;
+  line-height: 1.38;
+}
+.book-footnote-item {
+  margin: 0.3em 0;
+  text-indent: 0;
+}
+.book-footnote-item p {
+  margin: 0;
+  text-indent: 0;
+}
+.footnote-num,
+.footnote-backref {
+  font-weight: 600;
+  color: var(--book-accent-color);
+  text-decoration: none;
+  margin-right: 0.35em;
+}
 ${epub.customCss || ''}
 `.trim();
 }

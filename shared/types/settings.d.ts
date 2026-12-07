@@ -1,4 +1,5 @@
 export type UiLanguage = 'en' | 'de' | 'es' | 'it' | 'ru';
+export type AppTheme = 'light' | 'sepia' | 'dark';
 
 export interface AppSettings {
   language: UiLanguage;
@@ -6,6 +7,9 @@ export interface AppSettings {
   editorFontSize: 'small' | 'normal' | 'large';
   defaultEditorFont: 'serif' | 'sans' | 'mono';
   defaultWriteView: 'continuous' | 'single' | 'print';
+  theme?: AppTheme;
+  typewriterScroll?: boolean;
+  smartTypography?: boolean;
 }
 
 export interface ImportReport {
@@ -36,7 +40,7 @@ export interface AddonLoadError {
 }
 
 export interface SyncEvent {
-  type: 'project' | 'doc' | 'entities' | 'blocks' | 'templates';
+  type: 'project' | 'doc' | 'entities' | 'blocks' | 'footnotes' | 'templates';
   targetId?: string;
   timestamp: string;
 }

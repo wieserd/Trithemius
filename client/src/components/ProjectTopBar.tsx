@@ -13,13 +13,14 @@ import {
   BookOpenCheck,
   Sparkles,
   Loader2,
+  MessageSquareQuote,
   Palette,
 } from 'lucide-react';
 import { api, compileWithProjectSettings, openDedicatedWindow } from '../api';
 import { useI18n } from '../i18n';
 import { ExportFormat } from '../types';
 
-type NavKey = 'write' | 'structure' | 'entities' | 'blocks' | 'design' | 'export' | 'addons';
+type NavKey = 'write' | 'structure' | 'entities' | 'blocks' | 'footnotes' | 'design' | 'export' | 'addons';
 
 interface ProjectTopBarProps {
   projectId: string;
@@ -140,6 +141,14 @@ export function ProjectTopBar({
       route: `/project/${projectId}/blocks`,
       winName: 'blocks',
       icon: <Blocks size={15} />,
+    },
+    {
+      key: 'footnotes',
+      label: 'Footnotes',
+      description: 'Inspect manuscript footnotes & numbering',
+      route: `/project/${projectId}/footnotes`,
+      winName: 'footnotes',
+      icon: <MessageSquareQuote size={15} />,
     },
   ];
 

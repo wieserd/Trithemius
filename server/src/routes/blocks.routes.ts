@@ -9,6 +9,7 @@ import {
   loadBlock,
   loadBlocks,
   saveBlock,
+  wouldBlockCreateCycle,
 } from '../storage/projectStore.js';
 import { asyncHandler, param, upload } from './helpers.js';
 
@@ -39,9 +40,11 @@ export function registerBlockRoutes(app: Express): void {
       const id = param(req, 'id');
       const blockId = typeof req.query.blockId === 'string' && req.query.blockId ? req.query.blockId : undefined;
       const folder = typeof req.query.folder === 'string' && req.query.folder ? req.query.folder : undefined;
-      const { json, fileName } = await exportBlocksJson(id, { blockId, folder });
+      const { json, fileName, bundledDependencyCount } = await exportBlocksJson(id, { blockId, folder });
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('X-Trithemius-Bundled-Dependencies', String(bundledDependencyCount));
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Trithemius-Bundled-Dependencies');
       res.send(json);
     })
   );
@@ -117,9 +120,16 @@ export function registerBlockRoutes(app: Express): void {
     '/api/projects/:id/blocks/:blockId',
     asyncHandler(async (req, res) => {
       const id = param(req, 'id');
+      const blockId = param(req, 'blockId');
+      if (req.body?.doc && (await wouldBlockCreateCycle(id, blockId, req.body.doc))) {
+        res.status(400).json({
+          error: 'Circular block reference detected: a block cannot reference itself or an ancestor block.',
+        });
+        return;
+      }
       const block = await saveBlock(id, {
         ...(req.body ?? {}),
-        id: param(req, 'blockId'),
+        id: blockId,
       });
       broadcastProjectEvent(id, 'blocks', block.id);
       res.json({ block });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { ContentBlock, Entity, ProjectMeta, UsageStat } from '../types';
+import { ContentBlock, Entity, Footnote, FootnoteLocation, ProjectMeta, UsageStat } from '../types';
 
 const CHANNEL_NAME = 'trithemius-sync';
 
@@ -18,6 +18,8 @@ export function useProjectSync(projectId: string | undefined) {
   const [project, setProject] = useState<ProjectMeta | null>(null);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [blocks, setBlocks] = useState<ContentBlock[]>([]);
+  const [footnotes, setFootnotes] = useState<Footnote[]>([]);
+  const [footnoteLocations, setFootnoteLocations] = useState<FootnoteLocation[]>([]);
   const [entityUsage, setEntityUsage] = useState<Record<string, UsageStat>>({});
   const [blockUsage, setBlockUsage] = useState<Record<string, UsageStat>>({});
   const [loading, setLoading] = useState(true);
@@ -26,16 +28,19 @@ export function useProjectSync(projectId: string | undefined) {
   const refreshAll = useCallback(async () => {
     if (!projectId) return;
     try {
-      const [pRes, eRes, bRes] = await Promise.all([
+      const [pRes, eRes, bRes, fRes] = await Promise.all([
         api.getProject(projectId),
         api.listEntities(projectId),
         api.listBlocks(projectId),
+        api.listFootnotes(projectId),
       ]);
       setProject(pRes.project);
       setEntities(eRes.entities);
       setEntityUsage(eRes.usage);
       setBlocks(bRes.blocks);
       setBlockUsage(bRes.usage);
+      setFootnotes(fRes.footnotes);
+      setFootnoteLocations(fRes.locations);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -84,6 +89,8 @@ export function useProjectSync(projectId: string | undefined) {
     project,
     entities,
     blocks,
+    footnotes,
+    footnoteLocations,
     entityUsage,
     blockUsage,
     loading,

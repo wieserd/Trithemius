@@ -21,19 +21,28 @@ export function UnlinkedMentionsPanel({
 }: UnlinkedMentionsPanelProps) {
   const [filterEntityId, setFilterEntityId] = useState(initialEntityId);
   const [caseSensitive, setCaseSensitive] = useState(true);
+  const [includePronouns, setIncludePronouns] = useState(false);
+  const [includeAttributes, setIncludeAttributes] = useState(false);
   const [matches, setMatches] = useState<UnlinkedMentionMatch[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
   const [scanning, setScanning] = useState(false);
   const [linking, setLinking] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
-  const runScan = async (targetId = filterEntityId, cs = caseSensitive) => {
+  const runScan = async (
+    targetId = filterEntityId,
+    cs = caseSensitive,
+    pron = includePronouns,
+    attrs = includeAttributes
+  ) => {
     setScanning(true);
     setStatus(null);
     try {
       const res = await api.scanEntityMentions(projectId, {
         entityId: targetId || undefined,
         caseSensitive: cs,
+        includePronouns: pron,
+        includeAttributes: attrs,
       });
       setMatches(res.matches);
       setTotalMatches(res.totalMatches);
@@ -44,7 +53,7 @@ export function UnlinkedMentionsPanel({
 
   useEffect(() => {
     setFilterEntityId(initialEntityId);
-    void runScan(initialEntityId, caseSensitive);
+    void runScan(initialEntityId, caseSensitive, includePronouns, includeAttributes);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, initialEntityId]);
 
@@ -67,12 +76,14 @@ export function UnlinkedMentionsPanel({
         entityId: entityId || undefined,
         docIds,
         caseSensitive,
+        includePronouns,
+        includeAttributes,
       });
       broadcastLocalSync(projectId, 'entities');
       broadcastLocalSync(projectId, 'doc');
       setStatus(`Converted ${res.linkedCount} plain-text mention(s) across ${res.updatedDocIds.length} document(s) into live links.`);
       await onLinked();
-      await runScan(filterEntityId, caseSensitive);
+      await runScan(filterEntityId, caseSensitive, includePronouns, includeAttributes);
     } finally {
       setLinking(false);
     }
@@ -125,10 +136,42 @@ export function UnlinkedMentionsPanel({
             onChange={(e) => {
               const cs = e.target.checked;
               setCaseSensitive(cs);
-              void runScan(filterEntityId, cs);
+              void runScan(filterEntityId, cs, includePronouns, includeAttributes);
             }}
           />
           Case-sensitive match
+        </label>
+
+        <label
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}
+          title="Detect unambiguous pronouns (e.g. She / her) immediately following a named character"
+        >
+          <input
+            type="checkbox"
+            checked={includePronouns}
+            onChange={(e) => {
+              const pron = e.target.checked;
+              setIncludePronouns(pron);
+              void runScan(filterEntityId, caseSensitive, pron, includeAttributes);
+            }}
+          />
+          Include contextual pronouns
+        </label>
+
+        <label
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}
+          title="Also match attribute values (length ≥ 3)"
+        >
+          <input
+            type="checkbox"
+            checked={includeAttributes}
+            onChange={(e) => {
+              const attrs = e.target.checked;
+              setIncludeAttributes(attrs);
+              void runScan(filterEntityId, caseSensitive, includePronouns, attrs);
+            }}
+          />
+          Include attributes
         </label>
 
         <button
@@ -136,7 +179,7 @@ export function UnlinkedMentionsPanel({
           className="btn btn-sm"
           style={{ marginLeft: 'auto' }}
           disabled={scanning}
-          onClick={() => void runScan(filterEntityId, caseSensitive)}
+          onClick={() => void runScan(filterEntityId, caseSensitive, includePronouns, includeAttributes)}
         >
           <RefreshCw size={12} /> {scanning ? 'Scanning…' : 'Rescan Manuscript'}
         </button>
@@ -172,6 +215,9 @@ export function UnlinkedMentionsPanel({
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <strong style={{ fontSize: 12.5 }}>{item.docPath}</strong>
                     <span className="badge">matched "{item.matchedText}"</span>
+                    {item.field && item.field !== 'name' && (
+                      <span className="badge">{item.field}</span>
+                    )}
                     <span className="block-used-pill">{item.count}×</span>
                   </div>
                   <div style={{ display: 'inline-flex', gap: 6 }}>

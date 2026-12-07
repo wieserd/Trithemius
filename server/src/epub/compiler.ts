@@ -8,12 +8,13 @@ import {
   ContentBlock,
   DocumentData,
   Entity,
+  Footnote,
   ProjectMeta,
   SpecialPageKind,
   TemplateDetail,
 } from '../types.js';
-import { buildResolveContext, getBookAssetPath } from '../storage/projectStore.js';
-import { tipTapToHtml } from '../convert/tiptapHtml.js';
+import { buildResolveContext, collectEntityPortraitAssets, getBookAssetPath } from '../storage/projectStore.js';
+import { flushFootnotesHtml, tipTapToHtml } from '../convert/tiptapHtml.js';
 import { resolveBinary } from '../latex/compiler.js';
 import {
   findSpecialNodeInZones,
@@ -48,9 +49,17 @@ export async function compileProjectToEpub(
   entities: Entity[],
   blocks: ContentBlock[],
   template: TemplateDetail,
-  options: { includeToc?: boolean; includeCastList?: boolean; includeGlossary?: boolean; date?: string } = {}
+  options: { includeToc?: boolean; includeCastList?: boolean; includeGlossary?: boolean; date?: string } = {},
+  footnotes: Footnote[] = []
 ): Promise<{ epubBuffer: Buffer }> {
-  const ctx = buildResolveContext(entities, blocks);
+  const fnMode = project.settings.footnoteNumbering === 'per-chapter' ? 'per-chapter' : 'continuous';
+  const ctx = buildResolveContext(entities, blocks, footnotes);
+  ctx.footnoteCollector = {
+    mode: fnMode,
+    epubMode: true,
+    counter: 0,
+    chapterEntries: [],
+  };
   const dateText = options.date ?? new Date().toISOString().slice(0, 10);
   const bookTitle = resolveBookTitle(project);
   const wantsToc = projectNeedsToc(project, options.includeToc);
@@ -161,10 +170,16 @@ export async function compileProjectToEpub(
           parts.push(`<h1 class="part">${escapeHtml(node.title || 'Part')}</h1>`);
           hasEmittedContent = true;
           break;
-        case 'chapter':
+        case 'chapter': {
+          const prevFootnotes = ctx.footnoteCollector ? flushFootnotesHtml(ctx.footnoteCollector) : '';
+          if (prevFootnotes) parts.push(prevFootnotes);
+          if (ctx.footnoteCollector && fnMode === 'per-chapter') {
+            ctx.footnoteCollector.counter = 0;
+          }
           parts.push(`<h1>${escapeHtml(node.title || 'Untitled')}</h1>`);
           hasEmittedContent = true;
           break;
+        }
         case 'section': {
           const lvl = Math.min(6, Math.max(2, depth + 1));
           parts.push(`<h${lvl}>${escapeHtml(node.title || 'Untitled')}</h${lvl}>`);
@@ -211,6 +226,10 @@ export async function compileProjectToEpub(
   };
 
   walk(project.binder, 0);
+  const trailingFootnotes = ctx.footnoteCollector ? flushFootnotesHtml(ctx.footnoteCollector) : '';
+  if (trailingFootnotes) {
+    parts.push(trailingFootnotes);
+  }
 
   for (const node of project.backMatter ?? []) {
     if (!node.includeInCompile) continue;
@@ -240,7 +259,9 @@ export async function compileProjectToEpub(
   }
 
   const htmlDoc = `<!DOCTYPE html>
-<html lang="${escapeHtml(template.typography.language || 'en')}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${escapeHtml(
+    template.typography.language || 'en'
+  )}">
 <head>
   <meta charset="utf-8" />
   <title>${escapeHtml(bookTitle)}</title>
@@ -258,6 +279,9 @@ ${parts.join('\n\n')}
 
     if (titleImg) {
       await fs.copyFile(getBookAssetPath(project.id, titleImg), path.join(workDir, path.basename(titleImg))).catch(() => {});
+    }
+    for (const asset of collectEntityPortraitAssets(project.id, entities)) {
+      await fs.copyFile(asset.sourcePath, path.join(workDir, path.basename(asset.fileName))).catch(() => {});
     }
 
     await fs.writeFile(htmlPath, htmlDoc, 'utf-8');

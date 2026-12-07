@@ -15,8 +15,10 @@ import {
   BookMetadata,
   BookPaginationSettings,
   ExportFormat,
+  FootnoteNumberingMode,
   ImportReport,
   PublishingTemplate,
+  SmartTypographyPreset,
   TemplateDetail,
   TemplateManifest,
 } from '../types';
@@ -62,6 +64,9 @@ export function ExportPage() {
     chapterStartOn: 'odd',
     partStartOn: 'odd',
   });
+  const [footnoteNumbering, setFootnoteNumbering] = useState<FootnoteNumberingMode>('continuous');
+  const [smartTypographyPreset, setSmartTypographyPreset] = useState<SmartTypographyPreset>('auto');
+  const [smartTypographyEnabled, setSmartTypographyEnabled] = useState<boolean>(true);
 
   const [templates, setTemplates] = useState<TemplateManifest[]>([]);
   const [tplDetail, setTplDetail] = useState<TemplateDetail | null>(null);
@@ -105,6 +110,9 @@ export function ExportPage() {
     setExportDate(project.settings.exportDate ?? '');
     setBookMetaDraft(project.settings.bookMeta ?? {});
     setPaginationDraft(resolveClientPagination(project));
+    setFootnoteNumbering(project.settings.footnoteNumbering === 'per-chapter' ? 'per-chapter' : 'continuous');
+    setSmartTypographyPreset(project.settings.smartTypographyPreset ?? 'auto');
+    setSmartTypographyEnabled(project.settings.smartTypographyEnabled ?? true);
   }, [project]);
 
   useEffect(() => {
@@ -154,6 +162,9 @@ export function ExportPage() {
         exportDate,
         bookMeta: cleanMeta,
         pagination: paginationDraft,
+        footnoteNumbering,
+        smartTypographyPreset,
+        smartTypographyEnabled,
       },
     });
     broadcastLocalSync(project.id, 'project');
@@ -514,6 +525,12 @@ export function ExportPage() {
               tplDraft={tplDraft}
               paginationDraft={paginationDraft}
               setPaginationDraft={setPaginationDraft}
+              footnoteNumbering={footnoteNumbering}
+              setFootnoteNumbering={setFootnoteNumbering}
+              smartTypographyPreset={smartTypographyPreset}
+              setSmartTypographyPreset={setSmartTypographyPreset}
+              smartTypographyEnabled={smartTypographyEnabled}
+              setSmartTypographyEnabled={setSmartTypographyEnabled}
               updatePage={updatePage}
               updateMargins={updateMargins}
               updateChapters={updateChapters}

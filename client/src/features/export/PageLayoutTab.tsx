@@ -3,12 +3,14 @@ import { useI18n } from '../../i18n';
 import {
   BookPaginationSettings,
   ContinuationSeparator,
+  FootnoteNumberingMode,
   GlobalStartRule,
   PageNumberingMode,
   PageNumberPlacement,
   PagePreset,
   PublishingTemplate,
   ResolvedSectionRole,
+  SmartTypographyPreset,
 } from '../../types';
 import { NUMBERING_MODE_OPTIONS } from '../../utils/bookStructure';
 import { RESOLVED_ROLE_OPTIONS } from '../../utils/sectionRoles';
@@ -18,6 +20,12 @@ interface PageLayoutTabProps {
   tplDraft: PublishingTemplate;
   paginationDraft: BookPaginationSettings;
   setPaginationDraft: (v: BookPaginationSettings) => void;
+  footnoteNumbering: FootnoteNumberingMode;
+  setFootnoteNumbering: (v: FootnoteNumberingMode) => void;
+  smartTypographyPreset: SmartTypographyPreset;
+  setSmartTypographyPreset: (v: SmartTypographyPreset) => void;
+  smartTypographyEnabled: boolean;
+  setSmartTypographyEnabled: (v: boolean) => void;
   updatePage: (patch: Partial<PublishingTemplate['page']>) => void;
   updateMargins: (patch: Partial<PublishingTemplate['page']['margins']>) => void;
   updateChapters: (patch: Partial<PublishingTemplate['chapters']>) => void;
@@ -29,6 +37,12 @@ export function PageLayoutTab({
   tplDraft,
   paginationDraft,
   setPaginationDraft,
+  footnoteNumbering,
+  setFootnoteNumbering,
+  smartTypographyPreset,
+  setSmartTypographyPreset,
+  smartTypographyEnabled,
+  setSmartTypographyEnabled,
   updatePage,
   updateMargins,
   updateChapters,
@@ -218,6 +232,41 @@ export function PageLayoutTab({
               <option value="odd">{t('pag.oddOpt')}</option>
               <option value="next">{t('pag.nextOpt')}</option>
             </select>
+          </div>
+          <div>
+            <label className="entity-popover-label">Footnote Numbering Scope</label>
+            <select
+              className="select"
+              value={footnoteNumbering}
+              onChange={(e) => setFootnoteNumbering(e.target.value as FootnoteNumberingMode)}
+            >
+              <option value="continuous">Continuous across book (1, 2, 3…)</option>
+              <option value="per-chapter">Restart each chapter (1, 2…)</option>
+            </select>
+          </div>
+          <div>
+            <label className="entity-popover-label">Smart Typography Quote &amp; Dash Style</label>
+            <select
+              className="select"
+              value={smartTypographyPreset}
+              onChange={(e) => setSmartTypographyPreset(e.target.value as SmartTypographyPreset)}
+            >
+              <option value="auto">Auto (Follow UI / Book Language)</option>
+              <option value="en">English (“…” / ‘…’ / -- → —)</option>
+              <option value="de">German („…“ / ‚…‘ / -- → – / --- → —)</option>
+              <option value="guillemets-fr">Guillemets («…» / -- → —)</option>
+              <option value="guillemets-de">German Guillemets (»…« / -- → – / --- → —)</option>
+            </select>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 6 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={smartTypographyEnabled}
+                onChange={(e) => setSmartTypographyEnabled(e.target.checked)}
+              />
+              Enable Smart Typography in this book
+            </label>
           </div>
         </div>
       </div>

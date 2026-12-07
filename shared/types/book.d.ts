@@ -1,3 +1,5 @@
+import type { FootnoteNumberingMode } from './footnotes.js';
+
 export type NodeType = 'folder' | 'doc';
 
 export type BookZone = 'front' | 'body' | 'back';
@@ -50,6 +52,14 @@ export interface BinderNode {
 }
 
 export type ExportFormat = 'pdf' | 'epub' | 'tex' | 'scriv';
+export type SectionStatus = 'outline' | 'draft' | 'revised' | 'final';
+export type SmartTypographyPreset = 'auto' | 'en' | 'de' | 'guillemets-fr' | 'guillemets-de';
+
+export interface WritingGoals {
+  bookWordTarget?: number;
+  dailySessionTarget?: number;
+  wordsPerPage?: number;
+}
 
 export interface BookMetadata {
   bookTitle?: string;
@@ -73,6 +83,10 @@ export interface ProjectSettings {
   exportDate?: string;
   bookMeta?: BookMetadata;
   pagination?: BookPaginationSettings;
+  footnoteNumbering?: FootnoteNumberingMode;
+  goals?: WritingGoals;
+  smartTypographyPreset?: SmartTypographyPreset;
+  smartTypographyEnabled?: boolean;
 }
 
 export interface ProjectMeta {
@@ -116,5 +130,7 @@ export interface DocumentData {
   doc: TipTapNode;
   synopsis: string;
   notes: string;
+  status?: SectionStatus;
+  wordTarget?: number;
   updatedAt: string;
 }

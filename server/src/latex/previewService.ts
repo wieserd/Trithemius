@@ -9,6 +9,7 @@ import {
   ContentBlock,
   DocumentData,
   Entity,
+  Footnote,
   ProjectMeta,
   PublishingTemplate,
   TemplateDetail,
@@ -18,7 +19,7 @@ import { projectNeedsIndex, projectNeedsToc, resolveNodeRole } from './sectionRo
 import { serializeProjectToLatex } from './serializer.js';
 import { generateMainTexFromTemplate, normalizePublishingTemplate } from './templateRenderer.js';
 import { loadTemplate } from './templates.js';
-import { getBookAssetPath } from '../storage/projectStore.js';
+import { collectEntityPortraitAssets, getBookAssetPath } from '../storage/projectStore.js';
 import { compileHtmlToPdfNative, serializeProjectToPrintHtml } from '../print/htmlPrintEngine.js';
 
 const execFileAsync = promisify(execFile);
@@ -155,6 +156,7 @@ export async function createPdfPreview(params: {
   docs: Map<string, DocumentData>;
   entities: Entity[];
   blocks: ContentBlock[];
+  footnotes?: Footnote[];
   templateId?: string;
   templateOverride?: Partial<PublishingTemplate>;
   scope: 'chapter' | 'full';
@@ -218,7 +220,9 @@ export async function createPdfPreview(params: {
   const includeGlossary = params.scope === 'full' && Boolean(params.includeGlossary);
   const includeIndex = params.scope === 'full' && Boolean(params.includeIndex);
 
-  const extraAssets: Array<{ fileName: string; sourcePath: string }> = [];
+  const extraAssets: Array<{ fileName: string; sourcePath: string }> = [
+    ...collectEntityPortraitAssets(params.project.id, params.entities),
+  ];
   const titleImg = params.project.settings.bookMeta?.titleImageFile;
   if (titleImg) {
     extraAssets.push({
@@ -229,22 +233,38 @@ export async function createPdfPreview(params: {
 
   let pdfBuffer: Buffer;
   if (detail.renderMode === 'html') {
-    const html = serializeProjectToPrintHtml(scopedProject, params.docs, params.entities, params.blocks, detail, {
-      includeToc,
-      includeCastList,
-      includeGlossary,
-      date: params.date,
-    });
+    const html = serializeProjectToPrintHtml(
+      scopedProject,
+      params.docs,
+      params.entities,
+      params.blocks,
+      detail,
+      {
+        includeToc,
+        includeCastList,
+        includeGlossary,
+        date: params.date,
+      },
+      params.footnotes ?? []
+    );
     const compiled = await compileHtmlToPdfNative(html, detail, templateDir, extraAssets);
     pdfBuffer = compiled.pdfBuffer;
   } else {
-    const tex = serializeProjectToLatex(scopedProject, params.docs, params.entities, params.blocks, detail, {
-      includeToc,
-      includeCastList,
-      includeGlossary,
-      includeIndex,
-      date: params.date,
-    });
+    const tex = serializeProjectToLatex(
+      scopedProject,
+      params.docs,
+      params.entities,
+      params.blocks,
+      detail,
+      {
+        includeToc,
+        includeCastList,
+        includeGlossary,
+        includeIndex,
+        date: params.date,
+      },
+      params.footnotes ?? []
+    );
 
     const needsMultiPass =
       projectNeedsToc(scopedProject, includeToc) || projectNeedsIndex(scopedProject, params.entities, includeIndex);

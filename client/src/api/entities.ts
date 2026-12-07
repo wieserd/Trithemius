@@ -12,7 +12,13 @@ export const entitiesApi = {
       body: JSON.stringify(body),
     }),
   deleteEntity: (id: string, entityId: string) =>
-    apiJson<{ ok: boolean }>(`/api/projects/${id}/entities/${entityId}`, { method: 'DELETE' }),
+    apiJson<{
+      ok: boolean;
+      flattenedRefs?: number;
+      removedImages?: number;
+      updatedDocIds?: string[];
+      updatedBlockIds?: string[];
+    }>(`/api/projects/${id}/entities/${entityId}`, { method: 'DELETE' }),
   uploadEntityPortrait: (id: string, entityId: string, file: File) => {
     const fd = new FormData();
     fd.append('file', file);
@@ -25,7 +31,10 @@ export const entitiesApi = {
     apiJson<{ entity: Entity }>(`/api/projects/${id}/entities/${entityId}/portrait`, {
       method: 'DELETE',
     }),
-  scanEntityMentions: (id: string, body?: { entityId?: string; caseSensitive?: boolean }) =>
+  scanEntityMentions: (
+    id: string,
+    body?: { entityId?: string; caseSensitive?: boolean; includePronouns?: boolean; includeAttributes?: boolean }
+  ) =>
     apiJson<{ matches: UnlinkedMentionMatch[]; totalMatches: number }>(
       `/api/projects/${id}/entities/scan-mentions`,
       {
@@ -33,7 +42,16 @@ export const entitiesApi = {
         body: JSON.stringify(body ?? {}),
       }
     ),
-  linkEntityMentions: (id: string, body?: { entityId?: string; docIds?: string[]; caseSensitive?: boolean }) =>
+  linkEntityMentions: (
+    id: string,
+    body?: {
+      entityId?: string;
+      docIds?: string[];
+      caseSensitive?: boolean;
+      includePronouns?: boolean;
+      includeAttributes?: boolean;
+    }
+  ) =>
     apiJson<{ linkedCount: number; updatedDocIds: string[] }>(`/api/projects/${id}/entities/link-mentions`, {
       method: 'POST',
       body: JSON.stringify(body ?? {}),

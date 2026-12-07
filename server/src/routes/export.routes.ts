@@ -10,10 +10,12 @@ import { serializeProjectToLatex } from '../latex/serializer.js';
 import { loadTemplate } from '../latex/templates.js';
 import { compileHtmlToPdfNative, serializeProjectToPrintHtml } from '../print/htmlPrintEngine.js';
 import {
+  collectEntityPortraitAssets,
   getBookAssetPath,
   loadAllDocs,
   loadBlocks,
   loadEntities,
+  loadFootnotes,
   loadProject,
 } from '../storage/projectStore.js';
 import { asyncHandler, param } from './helpers.js';
@@ -27,25 +29,34 @@ export function registerExportRoutes(app: Express): void {
       const docs = await loadAllDocs(id);
       const entities = await loadEntities(id);
       const blocks = await loadBlocks(id);
+      const footnotes = await loadFootnotes(id);
       const templateId = String(req.body?.templateId || project.settings.defaultTemplateId || 'classic-book');
       const { detail } = await loadTemplate(templateId, project.id);
 
       await runAddonHook(project.id, 'onBeforeExport', 'tex');
-      const tex = serializeProjectToLatex(project, docs, entities, blocks, detail, {
-        includeToc:
-          typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
-        includeCastList:
-          typeof req.body?.includeCastList === 'boolean'
-            ? req.body.includeCastList
-            : Boolean(project.settings.includeCastList),
-        includeGlossary:
-          typeof req.body?.includeGlossary === 'boolean'
-            ? req.body.includeGlossary
-            : Boolean(project.settings.includeGlossary),
-        includeIndex:
-          typeof req.body?.includeIndex === 'boolean' ? req.body.includeIndex : Boolean(project.settings.includeIndex),
-        date: typeof req.body?.date === 'string' ? req.body.date : undefined,
-      });
+      const tex = serializeProjectToLatex(
+        project,
+        docs,
+        entities,
+        blocks,
+        detail,
+        {
+          includeToc:
+            typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
+          includeCastList:
+            typeof req.body?.includeCastList === 'boolean'
+              ? req.body.includeCastList
+              : Boolean(project.settings.includeCastList),
+          includeGlossary:
+            typeof req.body?.includeGlossary === 'boolean'
+              ? req.body.includeGlossary
+              : Boolean(project.settings.includeGlossary),
+          includeIndex:
+            typeof req.body?.includeIndex === 'boolean' ? req.body.includeIndex : Boolean(project.settings.includeIndex),
+          date: typeof req.body?.date === 'string' ? req.body.date : undefined,
+        },
+        footnotes
+      );
 
       if (req.body?.download) {
         const safeName = resolveBookTitle(project).replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
@@ -66,22 +77,31 @@ export function registerExportRoutes(app: Express): void {
       const docs = await loadAllDocs(id);
       const entities = await loadEntities(id);
       const blocks = await loadBlocks(id);
+      const footnotes = await loadFootnotes(id);
       const templateId = String(req.body?.templateId || project.settings.defaultTemplateId || 'classic-book');
       const { detail } = await loadTemplate(templateId, project.id);
 
-      const html = serializeProjectToPrintHtml(project, docs, entities, blocks, detail, {
-        includeToc:
-          typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
-        includeCastList:
-          typeof req.body?.includeCastList === 'boolean'
-            ? req.body.includeCastList
-            : Boolean(project.settings.includeCastList),
-        includeGlossary:
-          typeof req.body?.includeGlossary === 'boolean'
-            ? req.body.includeGlossary
-            : Boolean(project.settings.includeGlossary),
-        date: typeof req.body?.date === 'string' ? req.body.date : undefined,
-      });
+      const html = serializeProjectToPrintHtml(
+        project,
+        docs,
+        entities,
+        blocks,
+        detail,
+        {
+          includeToc:
+            typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
+          includeCastList:
+            typeof req.body?.includeCastList === 'boolean'
+              ? req.body.includeCastList
+              : Boolean(project.settings.includeCastList),
+          includeGlossary:
+            typeof req.body?.includeGlossary === 'boolean'
+              ? req.body.includeGlossary
+              : Boolean(project.settings.includeGlossary),
+          date: typeof req.body?.date === 'string' ? req.body.date : undefined,
+        },
+        footnotes
+      );
 
       if (req.body?.download) {
         const safeName = resolveBookTitle(project).replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
@@ -102,11 +122,14 @@ export function registerExportRoutes(app: Express): void {
       const docs = await loadAllDocs(id);
       const entities = await loadEntities(id);
       const blocks = await loadBlocks(id);
+      const footnotes = await loadFootnotes(id);
       const templateId = String(req.body?.templateId || project.settings.defaultTemplateId || 'classic-book');
       const { detail, dir } = await loadTemplate(templateId, project.id);
 
       await runAddonHook(project.id, 'onBeforeExport', 'pdf');
-      const extraAssets: Array<{ fileName: string; sourcePath: string }> = [];
+      const extraAssets: Array<{ fileName: string; sourcePath: string }> = [
+        ...collectEntityPortraitAssets(id, entities),
+      ];
       const titleImg = project.settings.bookMeta?.titleImageFile;
       if (titleImg) {
         extraAssets.push({ fileName: titleImg, sourcePath: getBookAssetPath(id, titleImg) });
@@ -128,22 +151,38 @@ export function registerExportRoutes(app: Express): void {
 
       let pdfBuffer: Buffer;
       if (detail.renderMode === 'html') {
-        const html = serializeProjectToPrintHtml(project, docs, entities, blocks, detail, {
-          includeToc,
-          includeCastList,
-          includeGlossary,
-          date,
-        });
+        const html = serializeProjectToPrintHtml(
+          project,
+          docs,
+          entities,
+          blocks,
+          detail,
+          {
+            includeToc,
+            includeCastList,
+            includeGlossary,
+            date,
+          },
+          footnotes
+        );
         const compiled = await compileHtmlToPdfNative(html, detail, dir, extraAssets);
         pdfBuffer = compiled.pdfBuffer;
       } else {
-        const tex = serializeProjectToLatex(project, docs, entities, blocks, detail, {
-          includeToc,
-          includeCastList,
-          includeGlossary,
-          includeIndex,
-          date,
-        });
+        const tex = serializeProjectToLatex(
+          project,
+          docs,
+          entities,
+          blocks,
+          detail,
+          {
+            includeToc,
+            includeCastList,
+            includeGlossary,
+            includeIndex,
+            date,
+          },
+          footnotes
+        );
         const compiled = await compileLatexToPdf(tex, detail.engine, dir, { extraAssets });
         pdfBuffer = compiled.pdfBuffer;
       }
@@ -162,6 +201,7 @@ export function registerExportRoutes(app: Express): void {
       const docs = await loadAllDocs(id);
       const entities = await loadEntities(id);
       const blocks = await loadBlocks(id);
+      const footnotes = await loadFootnotes(id);
 
       const scope = req.body?.scope === 'chapter' ? 'chapter' : 'full';
       const preview = await createPdfPreview({
@@ -169,6 +209,7 @@ export function registerExportRoutes(app: Express): void {
         docs,
         entities,
         blocks,
+        footnotes,
         templateId: typeof req.body?.templateId === 'string' ? req.body.templateId : undefined,
         templateOverride:
           req.body?.templateOverride && typeof req.body.templateOverride === 'object'
@@ -226,23 +267,32 @@ export function registerExportRoutes(app: Express): void {
       const docs = await loadAllDocs(id);
       const entities = await loadEntities(id);
       const blocks = await loadBlocks(id);
+      const footnotes = await loadFootnotes(id);
       const templateId = String(req.body?.templateId || project.settings.defaultTemplateId || 'kdp-paperback-6x9');
       const { detail } = await loadTemplate(templateId, project.id);
 
       await runAddonHook(project.id, 'onBeforeExport', 'epub');
-      const { epubBuffer } = await compileProjectToEpub(project, docs, entities, blocks, detail, {
-        includeToc:
-          typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
-        includeCastList:
-          typeof req.body?.includeCastList === 'boolean'
-            ? req.body.includeCastList
-            : Boolean(project.settings.includeCastList),
-        includeGlossary:
-          typeof req.body?.includeGlossary === 'boolean'
-            ? req.body.includeGlossary
-            : Boolean(project.settings.includeGlossary),
-        date: typeof req.body?.date === 'string' ? req.body.date : undefined,
-      });
+      const { epubBuffer } = await compileProjectToEpub(
+        project,
+        docs,
+        entities,
+        blocks,
+        detail,
+        {
+          includeToc:
+            typeof req.body?.includeToc === 'boolean' ? req.body.includeToc : Boolean(project.settings.includeToc),
+          includeCastList:
+            typeof req.body?.includeCastList === 'boolean'
+              ? req.body.includeCastList
+              : Boolean(project.settings.includeCastList),
+          includeGlossary:
+            typeof req.body?.includeGlossary === 'boolean'
+              ? req.body.includeGlossary
+              : Boolean(project.settings.includeGlossary),
+          date: typeof req.body?.date === 'string' ? req.body.date : undefined,
+        },
+        footnotes
+      );
       const safeName = resolveBookTitle(project).replace(/[^a-zA-Z0-9_-]/g, '_') || 'manuscript';
       res.setHeader('Content-Type', 'application/epub+zip');
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}.epub"`);

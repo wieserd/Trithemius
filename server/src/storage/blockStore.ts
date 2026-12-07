@@ -1,8 +1,17 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import { BinderNode, ContentBlock, ProjectMeta, TipTapNode } from '../types.js';
-import { emptyDoc } from '../convert/tiptapHtml.js';
+import {
+  BinderNode,
+  ContentBlock,
+  ConvertBlockHierarchyMode,
+  ConvertBlockPlacement,
+  ConvertNodeToBlockOptions,
+  ConvertNodeToBlockResult,
+  ProjectMeta,
+  TipTapNode,
+} from '../types.js';
+import { collectRefsInDoc, emptyDoc } from '../convert/tiptapHtml.js';
 import { allZoneTrees, walkBinder } from './binderHelpers.js';
 import { loadAllDocs, loadDoc, saveDoc } from './docStore.js';
 import { atomicWriteJson, getProjectDir, readJsonSafe } from './fsUtils.js';
@@ -182,10 +191,72 @@ function remapBlockRefIds(node: TipTapNode, idMap: Record<string, string>): TipT
   return cloned;
 }
 
+export async function wouldBlockCreateCycle(
+  projectId: string,
+  blockId: string,
+  doc?: TipTapNode
+): Promise<boolean> {
+  if (!doc) return false;
+  const directRefs = collectRefsInDoc(doc).blockIds;
+  if (directRefs.length === 0) return false;
+  if (directRefs.includes(blockId)) return true;
+
+  const allBlocks = await loadBlocks(projectId);
+  const childrenByBlock = new Map<string, string[]>();
+  for (const blk of allBlocks) {
+    childrenByBlock.set(
+      blk.id,
+      blk.id === blockId ? directRefs : collectRefsInDoc(blk.doc).blockIds
+    );
+  }
+
+  const visited = new Set<string>();
+  const queue = [...directRefs];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    if (curr === blockId) return true;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    for (const nextId of childrenByBlock.get(curr) ?? []) {
+      if (nextId === blockId) return true;
+      if (!visited.has(nextId)) queue.push(nextId);
+    }
+  }
+  return false;
+}
+
+function collectNestedBlockDependencies(
+  initial: ContentBlock[],
+  allBlocks: ContentBlock[]
+): { bundled: ContentBlock[]; bundledDependencyCount: number } {
+  const byId = new Map(allBlocks.map((b) => [b.id, b]));
+  const included = new Set<string>(initial.map((b) => b.id));
+  const bundled: ContentBlock[] = [...initial];
+  const queue: ContentBlock[] = [...initial];
+
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    const { blockIds } = collectRefsInDoc(curr.doc);
+    for (const refId of blockIds) {
+      if (included.has(refId)) continue;
+      const dep = byId.get(refId);
+      if (!dep) continue;
+      included.add(refId);
+      bundled.push(dep);
+      queue.push(dep);
+    }
+  }
+
+  return {
+    bundled,
+    bundledDependencyCount: bundled.length - initial.length,
+  };
+}
+
 export async function exportBlocksJson(
   projectId: string,
   opts?: { blockId?: string; folder?: string }
-): Promise<{ json: string; fileName: string; count: number }> {
+): Promise<{ json: string; fileName: string; count: number; bundledDependencyCount: number }> {
   const project = await loadProject(projectId);
   const allBlocks = await loadBlocks(projectId);
   const displayTitle = project.settings.bookMeta?.bookTitle?.trim() || project.title;
@@ -210,18 +281,21 @@ export async function exportBlocksJson(
     fileName = `${projectSlug}-blocks.json`;
   }
 
+  const { bundled, bundledDependencyCount } = collectNestedBlockDependencies(selected, allBlocks);
+
   const bundle: BlocksExportBundle = {
     schemaVersion: 1,
     kind: 'trithemius-blocks',
     exportedAt: new Date().toISOString(),
     projectTitle: displayTitle,
-    blocks: selected,
+    blocks: bundled,
   };
 
   return {
     json: JSON.stringify(bundle, null, 2),
     fileName,
-    count: selected.length,
+    count: bundled.length,
+    bundledDependencyCount,
   };
 }
 
@@ -359,12 +433,90 @@ export async function importBlocksJson(
   };
 }
 
+const AUTO_SPECIAL_KINDS = new Set([
+  'title-page',
+  'toc',
+  'blank-page',
+  'cast-list',
+  'glossary',
+  'index',
+]);
+
+function isAutoSpecialNode(node: BinderNode): boolean {
+  return Boolean(node.specialKind && AUTO_SPECIAL_KINDS.has(node.specialKind));
+}
+
+function isTipTapDocEmpty(doc: TipTapNode | undefined): boolean {
+  const nodes = doc?.content ?? [];
+  if (nodes.length === 0) return true;
+  if (
+    nodes.length === 1 &&
+    nodes[0].type === 'paragraph' &&
+    (!nodes[0].content || nodes[0].content.length === 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function shouldEmitChildHeading(node: BinderNode, includeChildHeadings: boolean): boolean {
+  if (!includeChildHeadings) return false;
+  if (node.compileRole === 'continuation') return false;
+  return node.title.trim().length > 0;
+}
+
+function collectSubtreeIds(node: BinderNode, out = new Set<string>()): Set<string> {
+  out.add(node.id);
+  for (const child of node.children ?? []) {
+    collectSubtreeIds(child, out);
+  }
+  return out;
+}
+
 export async function convertBinderNodeToBlock(
   projectId: string,
   nodeId: string,
-  options?: { folder?: string; replaceInPreviousDoc?: boolean }
-): Promise<{ project: ProjectMeta; block: ContentBlock; insertedIntoDocId: string | null }> {
+  options?: ConvertNodeToBlockOptions
+): Promise<ConvertNodeToBlockResult> {
   const project = await loadProject(projectId);
+
+  let targetNode: BinderNode | null = null;
+  let targetParentList: BinderNode[] | null = null;
+  let targetListIndex = -1;
+
+  for (const { nodes } of allZoneTrees(project)) {
+    walkBinder(nodes, (node, parentList, index) => {
+      if (node.id === nodeId) {
+        targetNode = node;
+        targetParentList = parentList;
+        targetListIndex = index;
+        return true;
+      }
+    });
+    if (targetNode) break;
+  }
+
+  if (!targetNode || !targetParentList || targetListIndex < 0) {
+    throw new Error(`Node not found in binder: ${nodeId}`);
+  }
+  const resolvedTarget: BinderNode = targetNode;
+  if (isAutoSpecialNode(resolvedTarget)) {
+    throw new Error('Auto-generated special pages cannot be converted into Content Blocks.');
+  }
+
+  const hasChildren = Boolean(resolvedTarget.children && resolvedTarget.children.length > 0);
+  const placement: ConvertBlockPlacement =
+    options?.placement ??
+    (options?.replaceInPreviousDoc === false ? 'copy-only' : 'fold-previous');
+  const hierarchyMode: ConvertBlockHierarchyMode =
+    options?.hierarchyMode ?? (hasChildren ? 'nested' : 'parent-only');
+  const includeChildHeadings = options?.includeChildHeadings !== false;
+
+  if (resolvedTarget.type === 'folder' && hierarchyMode === 'parent-only') {
+    throw new Error('Folders have no standalone document body and must use "nested" or "merge" mode.');
+  }
+
+  const subtreeIds = collectSubtreeIds(resolvedTarget);
   const flatDocs: BinderNode[] = [];
   for (const { nodes } of allZoneTrees(project)) {
     walkBinder(nodes, (node) => {
@@ -375,37 +527,156 @@ export async function convertBinderNodeToBlock(
   }
 
   const targetIdx = flatDocs.findIndex((n) => n.id === nodeId);
-  if (targetIdx < 0) {
-    throw new Error(`Node not found in binder: ${nodeId}`);
-  }
-  const targetNode = flatDocs[targetIdx];
-
   let prevDocNode: BinderNode | null = null;
-  if (options?.replaceInPreviousDoc !== false) {
-    for (let i = targetIdx - 1; i >= 0; i--) {
-      if (flatDocs[i].type === 'doc' && flatDocs[i].id !== nodeId) {
-        prevDocNode = flatDocs[i];
-        break;
-      }
+  for (let i = targetIdx - 1; i >= 0; i--) {
+    if (flatDocs[i].type === 'doc' && !subtreeIds.has(flatDocs[i].id)) {
+      prevDocNode = flatDocs[i];
+      break;
     }
   }
 
-  const docData = await loadDoc(projectId, nodeId);
-  const block = await saveBlock(projectId, {
-    title: targetNode.title,
-    folder: options?.folder,
-    doc: docData.doc,
-  });
+  if (options?.placement === 'fold-previous' && !prevDocNode) {
+    throw new Error('No preceding document exists to fold this section into.');
+  }
+
+  const folderName = options?.folder?.trim() || undefined;
+  const createdBlocks: ContentBlock[] = [];
+  let rootBlock: ContentBlock;
+
+  if (hierarchyMode === 'parent-only') {
+    const docData = await loadDoc(projectId, resolvedTarget.id);
+    rootBlock = await saveBlock(projectId, {
+      title: resolvedTarget.title,
+      folder: folderName,
+      doc: docData.doc,
+    });
+    createdBlocks.push(rootBlock);
+  } else if (hierarchyMode === 'merge') {
+    const mergedContent: TipTapNode[] = [];
+    const appendMergedSubtree = async (node: BinderNode, relDepth: number) => {
+      if (relDepth > 0 && isAutoSpecialNode(node)) return;
+      if (relDepth > 0 && shouldEmitChildHeading(node, includeChildHeadings)) {
+        const level = Math.min(3, Math.max(2, relDepth + 1));
+        mergedContent.push({
+          type: 'heading',
+          attrs: { level },
+          content: [{ type: 'text', text: node.title.trim() }],
+        });
+      }
+      if (node.type === 'doc') {
+        const docData = await loadDoc(projectId, node.id);
+        if (!isTipTapDocEmpty(docData.doc)) {
+          mergedContent.push(...(docData.doc.content ?? []));
+        }
+      }
+      for (const child of node.children ?? []) {
+        await appendMergedSubtree(child, relDepth + 1);
+      }
+    };
+    await appendMergedSubtree(resolvedTarget, 0);
+    rootBlock = await saveBlock(projectId, {
+      title: resolvedTarget.title,
+      folder: folderName,
+      doc: {
+        type: 'doc',
+        content: mergedContent.length > 0 ? mergedContent : [{ type: 'paragraph' }],
+      },
+    });
+    createdBlocks.push(rootBlock);
+  } else {
+    // 'nested': build child blocks bottom-up first, then link them inside parent block
+    const createNestedSubtree = async (node: BinderNode, relDepth: number): Promise<ContentBlock | null> => {
+      if (relDepth > 0 && isAutoSpecialNode(node)) return null;
+
+      const bodyNodes: TipTapNode[] = [];
+      if (node.type === 'doc') {
+        const docData = await loadDoc(projectId, node.id);
+        if (!isTipTapDocEmpty(docData.doc)) {
+          bodyNodes.push(...(docData.doc.content ?? []));
+        }
+      }
+
+      for (const child of node.children ?? []) {
+        const childBlock = await createNestedSubtree(child, relDepth + 1);
+        if (!childBlock) continue;
+        if (shouldEmitChildHeading(child, includeChildHeadings)) {
+          const level = Math.min(3, Math.max(2, relDepth + 2));
+          bodyNodes.push({
+            type: 'heading',
+            attrs: { level },
+            content: [{ type: 'text', text: child.title.trim() }],
+          });
+        }
+        bodyNodes.push({ type: 'blockRef', attrs: { blockId: childBlock.id } });
+      }
+
+      const blk = await saveBlock(projectId, {
+        title: node.title,
+        folder: folderName,
+        doc: {
+          type: 'doc',
+          content: bodyNodes.length > 0 ? bodyNodes : [{ type: 'paragraph' }],
+        },
+      });
+      createdBlocks.push(blk);
+      return blk;
+    };
+
+    const builtRoot = await createNestedSubtree(resolvedTarget, 0);
+    if (!builtRoot) {
+      throw new Error('Failed to create block from selected node.');
+    }
+    rootBlock = builtRoot;
+  }
 
   let insertedIntoDocId: string | null = null;
+  if (placement === 'copy-only') {
+    return {
+      project,
+      block: rootBlock,
+      createdBlocks,
+      insertedIntoDocId: null,
+      placement,
+      hierarchyMode,
+    };
+  }
+
+  if (placement === 'replace-in-place') {
+    if (resolvedTarget.type === 'folder') {
+      resolvedTarget.type = 'doc';
+    }
+    if (hierarchyMode !== 'parent-only') {
+      delete resolvedTarget.children;
+    }
+    const existingRootDoc = await loadDoc(projectId, resolvedTarget.id);
+    await saveDoc(projectId, {
+      ...existingRootDoc,
+      doc: {
+        type: 'doc',
+        content: [{ type: 'blockRef', attrs: { blockId: rootBlock.id } }],
+      },
+    });
+    insertedIntoDocId = resolvedTarget.id;
+    const savedProject = await saveProject(project);
+    return {
+      project: savedProject,
+      block: rootBlock,
+      createdBlocks,
+      insertedIntoDocId,
+      placement,
+      hierarchyMode,
+    };
+  }
+
+  // 'fold-previous'
   if (prevDocNode) {
     const prevData = await loadDoc(projectId, prevDocNode.id);
     const content = [...(prevData.doc.content ?? [])];
     const isSingleEmptyPara =
       content.length === 1 && content[0].type === 'paragraph' && (!content[0].content || content[0].content.length === 0);
     const nextContent = isSingleEmptyPara
-      ? [{ type: 'blockRef', attrs: { blockId: block.id } }]
-      : [...content, { type: 'blockRef', attrs: { blockId: block.id } }];
+      ? [{ type: 'blockRef', attrs: { blockId: rootBlock.id } }]
+      : [...content, { type: 'blockRef', attrs: { blockId: rootBlock.id } }];
     await saveDoc(projectId, {
       ...prevData,
       doc: { type: 'doc', content: nextContent },
@@ -413,17 +684,20 @@ export async function convertBinderNodeToBlock(
     insertedIntoDocId = prevDocNode.id;
   }
 
-  for (const { nodes } of allZoneTrees(project)) {
-    let removed = false;
-    walkBinder(nodes, (node, parentList, index) => {
-      if (node.id === nodeId) {
-        parentList.splice(index, 1);
-        removed = true;
-        return true;
-      }
-    });
-    if (removed) break;
+  const listToMutate: BinderNode[] = targetParentList;
+  if (hierarchyMode === 'parent-only' && resolvedTarget.children && resolvedTarget.children.length > 0) {
+    listToMutate.splice(targetListIndex, 1, ...resolvedTarget.children);
+  } else {
+    listToMutate.splice(targetListIndex, 1);
   }
+
   const savedProject = await saveProject(project);
-  return { project: savedProject, block, insertedIntoDocId };
+  return {
+    project: savedProject,
+    block: rootBlock,
+    createdBlocks,
+    insertedIntoDocId,
+    placement,
+    hierarchyMode,
+  };
 }

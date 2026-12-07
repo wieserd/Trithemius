@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ArrowDown, ArrowUp, Blocks, ExternalLink, Trash2 } from 'lucide-react';
 import { api, openDedicatedWindow } from '../../api';
 import { broadcastLocalSync } from '../../hooks/useProjectSync';
@@ -7,14 +8,21 @@ import {
   BookZone,
   ContinuationSeparator,
   PageStartRule,
+  ProjectMeta,
   SectionRole,
   SpecialPageKind,
   TemplateDetail,
 } from '../../types';
 import { ALL_SPECIAL_PAGE_KINDS, PAGE_START_OPTIONS } from '../../utils/bookStructure';
 import { ROLE_OPTIONS, SEPARATOR_OPTIONS, resolveClientRole, roleLabelText } from '../../utils/sectionRoles';
+import {
+  ConvertToBlockModal,
+  computeNodeConversionContext,
+  isAutoSpecialBinderNode,
+} from '../../components/ConvertToBlockModal';
 
 interface NodeInspectorPanelProps {
+  project?: ProjectMeta;
   projectId: string;
   selectedZone: BookZone;
   selectedNode: BinderNode | null;
@@ -31,6 +39,7 @@ interface NodeInspectorPanelProps {
 }
 
 export function NodeInspectorPanel({
+  project,
   projectId,
   selectedZone,
   selectedNode,
@@ -46,6 +55,8 @@ export function NodeInspectorPanel({
   onSaveDetailMeta,
 }: NodeInspectorPanelProps) {
   const { t } = useI18n();
+  const [convertModalOpen, setConvertModalOpen] = useState(false);
+  const convCtx = computeNodeConversionContext(project, selectedNode);
 
   return (
     <div className="miller-detail">
@@ -108,23 +119,33 @@ export function NodeInspectorPanel({
             >
               <Trash2 size={13} /> Move to Trash
             </button>
-            {selectedNode.type === 'doc' && (
+            {!isAutoSpecialBinderNode(selectedNode) && (
               <button
                 type="button"
                 className="btn btn-sm"
-                title="Move into Reusable Content Blocks and insert as a block reference in the previous document"
-                onClick={async () => {
-                  if (!confirm(`Convert "${selectedNode.title}" into a Reusable Content Block?`)) return;
-                  await api.convertNodeToBlock(projectId, selectedNode.id, { replaceInPreviousDoc: true });
-                  onClearSelection();
-                  broadcastLocalSync(projectId, 'blocks');
-                  broadcastLocalSync(projectId, 'project');
-                }}
+                title="Convert this section or nested folder into Reusable Content Block(s)…"
+                onClick={() => setConvertModalOpen(true)}
               >
-                <Blocks size={13} /> Convert to Content Block
+                <Blocks size={13} /> Convert to Block…
               </button>
             )}
           </div>
+
+          {convertModalOpen && (
+            <ConvertToBlockModal
+              projectId={projectId}
+              node={selectedNode}
+              hasPreviousDoc={convCtx.hasPreviousDoc}
+              parentTitle={convCtx.parentTitle}
+              isContinuation={convCtx.isContinuation}
+              onConverted={(res) => {
+                if (res.placement === 'fold-previous') {
+                  onClearSelection();
+                }
+              }}
+              onClose={() => setConvertModalOpen(false)}
+            />
+          )}
 
           <div
             style={{

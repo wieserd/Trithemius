@@ -36,7 +36,7 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 13.5px;
-  border-bottom: 1px solid #f4f2ec;
+  border-bottom: 1px solid var(--border);
   cursor: pointer;
 }
 

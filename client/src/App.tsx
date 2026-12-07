@@ -5,6 +5,7 @@ import { WritePage } from './pages/WritePage';
 import { StructurePage } from './pages/StructurePage';
 import { EntitiesPage } from './pages/EntitiesPage';
 import { BlocksPage } from './pages/BlocksPage';
+import { FootnotesPage } from './pages/FootnotesPage';
 import { ExportPage } from './pages/ExportPage';
 import { DesignStudioPage } from './pages/DesignStudioPage';
 import { AddonsPage } from './pages/AddonsPage';
@@ -22,6 +23,7 @@ export function App() {
           <Route path="/project/:projectId/structure" element={<StructurePage />} />
           <Route path="/project/:projectId/entities" element={<EntitiesPage />} />
           <Route path="/project/:projectId/blocks" element={<BlocksPage />} />
+          <Route path="/project/:projectId/footnotes" element={<FootnotesPage />} />
           <Route path="/project/:projectId/design" element={<DesignStudioPage />} />
           <Route path="/project/:projectId/export" element={<ExportPage />} />
           <Route path="/project/:projectId/addons" element={<AddonsPage />} />

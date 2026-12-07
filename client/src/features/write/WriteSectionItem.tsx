@@ -1,4 +1,5 @@
-import { Plus } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { GitMerge, Plus, Scissors } from 'lucide-react';
 import { openDedicatedWindow } from '../../api';
 import {
   BinderNode,
@@ -7,6 +8,8 @@ import {
   ContentBlock,
   DocumentData,
   Entity,
+  EntityInsertSpec,
+  Footnote,
   PageStartRule,
   ProjectMeta,
   ResolvedSectionRole,
@@ -17,6 +20,8 @@ import {
 } from '../../types';
 import { useI18n } from '../../i18n';
 import { Editor } from '../../components/Editor';
+import type { EditorSearchController } from '../../components/SearchHighlightExtension';
+import type { ResolvedSmartTypographyPreset } from '../../components/SmartTypographyExtension';
 import { StaticDocView } from '../../components/StaticDocView';
 import {
   AutoEntitySectionCard,
@@ -25,9 +30,16 @@ import {
   TitlePageCard,
   TocPreviewCard,
 } from '../../components/SpecialPageCards';
-import { ROLE_OPTIONS, roleLabelText } from '../../utils/sectionRoles';
+import { resolveClientRole, ROLE_OPTIONS, roleLabelText } from '../../utils/sectionRoles';
 import { getSpecialKindMeta } from '../../utils/bookStructure';
-import { hasExternalFiles, isBlockDrag, isEntityDrag } from '../../utils/binderTree';
+import {
+  BLOCK_MOVE_MIME,
+  BlockMovePayload,
+  hasExternalFiles,
+  isBlockDrag,
+  isBlockMoveDrag,
+  isEntityDrag,
+} from '../../utils/binderTree';
 
 interface WriteSectionItemProps {
   project: ProjectMeta;
@@ -49,13 +61,19 @@ interface WriteSectionItemProps {
   entityMap: Map<string, Entity>;
   blocks: ContentBlock[];
   blockMap: Map<string, ContentBlock>;
+  footnotes: Footnote[];
+  footnoteNumberMap: Map<string, number>;
   blockDisplayMode: BlockDisplayMode;
   blockUsage: Record<string, UsageStat>;
   entityUsage: Record<string, UsageStat>;
   orderedDocIds: string[];
   pendingInsertBlock: { id: string; nonce: number } | null;
-  pendingInsertEntity: { entityId: string; variantId?: string; nonce: number } | null;
+  pendingInsertEntity: (EntityInsertSpec & { nonce: number }) | null;
   editorFontFamily?: 'serif' | 'sans' | 'mono';
+  smartTypographyEnabled?: boolean;
+  smartTypographyPreset?: ResolvedSmartTypographyPreset;
+  typewriterScroll?: boolean;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   autoFocusEditor: boolean;
   canvasDropAfterId: string | null;
   canvasDropDocId: string | null;
@@ -69,7 +87,15 @@ interface WriteSectionItemProps {
   onChangeRole: (node: BinderNode, role: SectionRole) => Promise<void>;
   onChangePageStart: (node: BinderNode, pageStart: PageStartRule) => Promise<void>;
   onTogglePageBreak: (node: BinderNode, pageBreakBefore: boolean) => Promise<void>;
-  onConvertNodeToBlock: (node: BinderNode) => Promise<void>;
+  onConvertNodeToBlock: (node: BinderNode) => void;
+  onSplitAtCursor: (docId: string, beforeDoc: TipTapNode, afterDoc: TipTapNode) => Promise<void>;
+  onTriggerSplit?: () => void;
+  splitTriggerNonce?: number;
+  onRegisterSearchController?: (ctrl: EditorSearchController | null) => void;
+  onMergeWithNext?: (node: BinderNode) => void;
+  canMergeWithNext?: boolean;
+  shouldFocusTitle?: boolean;
+  onClearFocusTitle?: () => void;
   onChangeBlockDisplayMode: (mode: BlockDisplayMode) => void;
   onScrollToAndActivate: (docId: string, focus?: boolean) => void;
   onScheduleDocSave: (docId: string, json: TipTapNode) => void;
@@ -78,9 +104,16 @@ interface WriteSectionItemProps {
   setCanvasDropAfterId: (id: string | null) => void;
   setCanvasDropDocId: (id: string | null) => void;
   onDropImportAfter: (files: File[], afterNodeId: string) => void;
-  onAppendEntityToDoc: (docId: string, entityId: string, variantId?: string) => Promise<void>;
+  onAppendEntityToDoc: (docId: string, spec: EntityInsertSpec) => Promise<void>;
   onAppendBlockToDoc: (docId: string, blockId: string) => Promise<void>;
   onRemoveBlockRefFromDoc: (docId: string, blockId: string, occurrenceIndex: number) => Promise<void>;
+  onMoveBlockToDoc: (
+    sourceDocId: string,
+    targetDocId: string,
+    blockId: string,
+    occurrenceIndex: number,
+    displayMode?: string
+  ) => Promise<void>;
   onPendingDocDrop: (docId: string, docTitle: string, files: File[]) => void;
 }
 
@@ -104,6 +137,8 @@ export function WriteSectionItem({
   entityMap,
   blocks,
   blockMap,
+  footnotes,
+  footnoteNumberMap,
   blockDisplayMode,
   blockUsage,
   entityUsage,
@@ -111,6 +146,10 @@ export function WriteSectionItem({
   pendingInsertBlock,
   pendingInsertEntity,
   editorFontFamily,
+  smartTypographyEnabled = true,
+  smartTypographyPreset = 'en',
+  typewriterScroll = false,
+  scrollContainerRef,
   autoFocusEditor,
   canvasDropAfterId,
   canvasDropDocId,
@@ -125,6 +164,14 @@ export function WriteSectionItem({
   onChangePageStart,
   onTogglePageBreak,
   onConvertNodeToBlock,
+  onSplitAtCursor,
+  onTriggerSplit,
+  splitTriggerNonce = 0,
+  onRegisterSearchController,
+  onMergeWithNext,
+  canMergeWithNext = false,
+  shouldFocusTitle = false,
+  onClearFocusTitle,
   onChangeBlockDisplayMode,
   onScrollToAndActivate,
   onScheduleDocSave,
@@ -136,9 +183,20 @@ export function WriteSectionItem({
   onAppendEntityToDoc,
   onAppendBlockToDoc,
   onRemoveBlockRefFromDoc,
+  onMoveBlockToDoc,
   onPendingDocDrop,
 }: WriteSectionItemProps) {
   const { t } = useI18n();
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (shouldFocusTitle && titleInputRef.current) {
+      titleInputRef.current.focus();
+      titleInputRef.current.select();
+      onClearFocusTitle?.();
+    }
+  }, [shouldFocusTitle, onClearFocusTitle]);
+
   const kindMeta = zone !== 'body' ? getSpecialKindMeta(node.specialKind) : undefined;
   const isSpecialAutoCard =
     node.specialKind === 'title-page' ||
@@ -287,6 +345,7 @@ export function WriteSectionItem({
             )}
             {effectiveRole === 'part' && <div className="paperback-chapter-eyebrow">Part</div>}
             <input
+              ref={titleInputRef}
               className={`paperback-heading-input role-${effectiveRole}`}
               value={currentTitle}
               onChange={(e) => setTitleDraft(node.id, e.target.value)}
@@ -334,12 +393,20 @@ export function WriteSectionItem({
             }}
             pendingInsertBlock={pendingInsertBlock}
             pendingInsertEntity={pendingInsertEntity}
+            onSplitAtCursor={(before, after) => onSplitAtCursor(node.id, before, after)}
+            splitTriggerNonce={splitTriggerNonce}
+            onRegisterSearchController={onRegisterSearchController}
             fontFamily={editorFontFamily}
+            smartTypographyEnabled={smartTypographyEnabled}
+            smartTypographyPreset={smartTypographyPreset}
+            typewriterScroll={typewriterScroll}
+            scrollContainerRef={scrollContainerRef}
             autoFocus={autoFocusEditor}
             onChange={(json) => onScheduleDocSave(node.id, json)}
           />
         ) : (
           <StaticDocView
+            projectId={project.id}
             doc={docData.doc}
             entities={entityMap}
             blocks={blockMap}
@@ -386,13 +453,23 @@ export function WriteSectionItem({
                 ))}
               </select>
             </span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => onInsertInside(node.id, 'doc')}
-            >
-              <Plus size={12} /> Add Section Inside
-            </button>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                title="Convert folder & nested sections into Reusable Content Block(s)…"
+                onClick={() => onConvertNodeToBlock(node)}
+              >
+                → Block
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onInsertInside(node.id, 'doc')}
+              >
+                <Plus size={12} /> Add Section Inside
+              </button>
+            </span>
           </div>
           <input
             className="folder-title-input"
@@ -415,12 +492,22 @@ export function WriteSectionItem({
         data-drop-doc-id={node.id}
         data-drop-doc-title={node.title}
         onDragOver={(e) => {
-          if (!hasExternalFiles(e.dataTransfer) && !isBlockDrag(e.dataTransfer) && !isEntityDrag(e.dataTransfer)) {
+          if (e.defaultPrevented) {
+            if (canvasDropDocId === node.id) setCanvasDropDocId(null);
+            return;
+          }
+          const isMove = isBlockMoveDrag(e.dataTransfer);
+          if (
+            !isMove &&
+            !hasExternalFiles(e.dataTransfer) &&
+            !isBlockDrag(e.dataTransfer) &&
+            !isEntityDrag(e.dataTransfer)
+          ) {
             return;
           }
           e.preventDefault();
           e.stopPropagation();
-          e.dataTransfer.dropEffect = 'copy';
+          e.dataTransfer.dropEffect = isMove ? 'move' : 'copy';
           setCanvasDropDocId(node.id);
           setCanvasDropAfterId(null);
         }}
@@ -432,6 +519,29 @@ export function WriteSectionItem({
             setCanvasDropDocId(null);
             return;
           }
+          if (isBlockMoveDrag(e.dataTransfer)) {
+            const raw = e.dataTransfer.getData(BLOCK_MOVE_MIME);
+            if (!raw) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setCanvasDropDocId(null);
+            setCanvasDropAfterId(null);
+            try {
+              const payload = JSON.parse(raw) as BlockMovePayload;
+              if (payload?.blockId && payload.sourceDocId && payload.sourceDocId !== node.id) {
+                void onMoveBlockToDoc(
+                  payload.sourceDocId,
+                  node.id,
+                  payload.blockId,
+                  payload.occurrenceIndex,
+                  payload.displayMode
+                );
+              }
+            } catch {
+              // ignore invalid move payload
+            }
+            return;
+          }
           if (isEntityDrag(e.dataTransfer)) {
             const raw = e.dataTransfer.getData('application/x-trithemius-entity');
             if (!raw) return;
@@ -439,16 +549,14 @@ export function WriteSectionItem({
             e.stopPropagation();
             setCanvasDropDocId(null);
             setCanvasDropAfterId(null);
-            let entityId = raw;
-            let variantId: string | undefined;
+            let spec: EntityInsertSpec = { entityId: raw };
             try {
-              const parsed = JSON.parse(raw) as { entityId?: string; variantId?: string };
-              if (parsed.entityId) entityId = parsed.entityId;
-              if (parsed.variantId) variantId = parsed.variantId;
+              const parsed = JSON.parse(raw) as Partial<EntityInsertSpec>;
+              if (parsed.entityId) spec = { entityId: parsed.entityId, ...parsed };
             } catch {
               // ignore
             }
-            void onAppendEntityToDoc(node.id, entityId, variantId);
+            void onAppendEntityToDoc(node.id, spec);
             return;
           }
           if (isBlockDrag(e.dataTransfer)) {
@@ -485,6 +593,7 @@ export function WriteSectionItem({
               Part · No Heading
             </span>
             <input
+              ref={titleInputRef}
               className="continuation-title-input"
               value={currentTitle}
               onChange={(e) => setTitleDraft(node.id, e.target.value)}
@@ -559,8 +668,43 @@ export function WriteSectionItem({
                   onChange={(ps) => onChangePageStart(node, ps)}
                 />
               </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
+                {isActive && onTriggerSplit && (
+                  <button
+                    type="button"
+                    className="inline-role-select"
+                    style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    title="Split section into two at cursor (or type /split)"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={onTriggerSplit}
+                  >
+                    <Scissors size={11} /> Split
+                  </button>
+                )}
+                {canMergeWithNext && onMergeWithNext && (
+                  <button
+                    type="button"
+                    className="inline-role-select"
+                    style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    title="Merge with next section (next section moves safely to Trash)"
+                    onClick={() => onMergeWithNext(node)}
+                  >
+                    <GitMerge size={11} /> Merge
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="inline-role-select"
+                  style={{ cursor: 'pointer' }}
+                  title="Convert section into a Reusable Content Block…"
+                  onClick={() => onConvertNodeToBlock(node)}
+                >
+                  → Block
+                </button>
+              </span>
             </div>
             <input
+              ref={titleInputRef}
               className="doc-title-input"
               value={currentTitle}
               onChange={(e) => setTitleDraft(node.id, e.target.value)}
@@ -578,6 +722,8 @@ export function WriteSectionItem({
             initialContent={docData.doc}
             entities={entities}
             blocks={blocks}
+            footnotes={footnotes}
+            footnoteNumbers={footnoteNumberMap}
             blockDisplayMode={blockDisplayMode}
             onChangeBlockDisplayMode={onChangeBlockDisplayMode}
             blockUsage={blockUsage}
@@ -592,17 +738,34 @@ export function WriteSectionItem({
               await onRefreshAll();
               onBumpPreviewNonce();
             }}
+            onFootnoteUpdated={async () => {
+              await onRefreshAll();
+              onBumpPreviewNonce();
+            }}
+            onBlockMovedFromOtherDoc={(srcDocId, blkId, occIdx) =>
+              onRemoveBlockRefFromDoc(srcDocId, blkId, occIdx)
+            }
             pendingInsertBlock={pendingInsertBlock}
             pendingInsertEntity={pendingInsertEntity}
+            onSplitAtCursor={(before, after) => onSplitAtCursor(node.id, before, after)}
+            splitTriggerNonce={splitTriggerNonce}
+            onRegisterSearchController={onRegisterSearchController}
             fontFamily={editorFontFamily}
+            smartTypographyEnabled={smartTypographyEnabled}
+            smartTypographyPreset={smartTypographyPreset}
+            typewriterScroll={typewriterScroll}
+            scrollContainerRef={scrollContainerRef}
             autoFocus={autoFocusEditor}
             onChange={(json) => onScheduleDocSave(node.id, json)}
           />
         ) : (
           <StaticDocView
+            projectId={project.id}
+            docId={node.id}
             doc={docData.doc}
             entities={entityMap}
             blocks={blockMap}
+            footnoteNumbers={footnoteNumberMap}
             blockDisplayMode={blockDisplayMode}
             blockUsage={blockUsage}
             onOpenBlockWindow={(blkId) =>

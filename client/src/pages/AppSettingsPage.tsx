@@ -1,7 +1,7 @@
 import { FolderOpen, Globe, Settings2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { UI_LANGUAGES, useI18n } from '../i18n';
-import { AppSettings } from '../types';
+import { AppSettings, AppTheme } from '../types';
 
 export function AppSettingsPage() {
   const { settings, setLanguage, updateSettings, t } = useI18n();
@@ -113,6 +113,40 @@ export function AppSettingsPage() {
                 <option value="print">{t('write.print')}</option>
               </select>
             </div>
+
+            <div>
+              <label className="entity-popover-label">Color Theme</label>
+              <select
+                className="select"
+                value={settings.theme ?? 'light'}
+                onChange={(e) =>
+                  void updateSettings({ theme: e.target.value as AppTheme })
+                }
+              >
+                <option value="light">Light (Warm Paper)</option>
+                <option value="sepia">Sepia (Reading Cream)</option>
+                <option value="dark">Dark (Night Drafting)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', paddingTop: 4 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.typewriterScroll)}
+                onChange={(e) => void updateSettings({ typewriterScroll: e.target.checked })}
+              />
+              Typewriter Scroll (keep active typing line vertically centered)
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={settings.smartTypography !== false}
+                onChange={(e) => void updateSettings({ smartTypography: e.target.checked })}
+              />
+              Smart Typography (curly quotes, dashes &amp; ellipsis)
+            </label>
           </div>
         </section>
 

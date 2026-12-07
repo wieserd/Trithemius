@@ -30,6 +30,32 @@ export interface SearchHit {
   snippet: string;
 }
 
+export interface FindMatchHit {
+  index: number;
+  matchText: string;
+  snippetBefore: string;
+  snippetAfter: string;
+}
+
+export interface FindResultItem {
+  id: string;
+  kind: 'doc' | 'block';
+  title: string;
+  path: string;
+  matches: FindMatchHit[];
+}
+
+export interface FindProjectResponse {
+  totalMatches: number;
+  items: FindResultItem[];
+}
+
+export interface ReplaceProjectResponse {
+  replacedCount: number;
+  affectedDocIds: string[];
+  affectedBlockIds: string[];
+}
+
 declare global {
   interface Window {
     trithemiusNative?: {

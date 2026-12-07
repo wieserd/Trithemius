@@ -18,12 +18,23 @@ export interface DropImportPayload {
   splitByHeading?: boolean;
 }
 
+export const BLOCK_MOVE_MIME = 'application/x-trithemius-block-move';
+
+export interface BlockMovePayload {
+  blockId: string;
+  displayMode?: string;
+  sourceDocId: string;
+  sourcePos?: number;
+  occurrenceIndex: number;
+}
+
 export function hasExternalFiles(dt: DataTransfer | null): boolean {
   if (!dt) return false;
   const types = Array.from(dt.types ?? []);
   if (
     types.includes('application/x-trithemius-node') ||
     types.includes('application/x-trithemius-block') ||
+    types.includes(BLOCK_MOVE_MIME) ||
     types.includes('application/x-trithemius-entity') ||
     types.includes('application/x-trithemius-panel')
   ) {
@@ -35,6 +46,11 @@ export function hasExternalFiles(dt: DataTransfer | null): boolean {
 export function isBlockDrag(dt: DataTransfer | null): boolean {
   if (!dt) return false;
   return Array.from(dt.types ?? []).includes('application/x-trithemius-block');
+}
+
+export function isBlockMoveDrag(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  return Array.from(dt.types ?? []).includes(BLOCK_MOVE_MIME);
 }
 
 export function isEntityDrag(dt: DataTransfer | null): boolean {

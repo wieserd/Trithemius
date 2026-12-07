@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, NodeViewProps } from '@tiptap/react';
-import { BlockDisplayMode, ContentBlock, Entity, UsageStat } from '../types';
+import { BlockDisplayMode, ContentBlock, Entity, Footnote, UsageStat } from '../types';
 import { entityPortraitUrl, getMilestonesUpToDoc, resolveEntityLabel } from '../utils/entityHelpers';
 import { InlineEntityPopover } from './InlineEntityPopover';
 
@@ -17,13 +17,20 @@ export interface EditorRegistryValue {
   orderedDocIds?: string[];
   autoEditBlockId?: string | null;
   autoEditEntityId?: string | null;
+  footnotes?: Map<string, Footnote>;
+  footnoteNumbers?: Map<string, number>;
+  autoEditFootnoteId?: string | null;
   onConsumeAutoEditBlock?: (blockId: string) => void;
   onConsumeAutoEditEntity?: (entityId: string) => void;
+  onConsumeAutoEditFootnote?: (footnoteId: string) => void;
   onOpenEntityWindow?: (entityId: string) => void;
   onOpenBlockWindow?: (blockId: string) => void;
+  onOpenFootnoteWindow?: (footnoteId: string) => void;
   onNavigateToDoc?: (docId: string) => void;
   onBlockUpdated?: () => void | Promise<void>;
   onEntityUpdated?: () => void | Promise<void>;
+  onFootnoteUpdated?: () => void | Promise<void>;
+  onDeleteFootnote?: (footnoteId: string) => void | Promise<void>;
 }
 
 export const EditorRegistryContext = createContext<EditorRegistryValue>({
@@ -50,10 +57,25 @@ function EntityRefView(props: NodeViewProps) {
   } = useContext(EditorRegistryContext);
 
   const entityId = String(props.node.attrs.entityId ?? '');
-  const variantId = String(props.node.attrs.variantId ?? '');
+  const field = String(props.node.attrs.field ?? (props.node.attrs.variantId ? 'variant' : 'name'));
+  const pronounSlot = String(props.node.attrs.pronounSlot ?? '');
+  const attributeKey = String(props.node.attrs.attributeKey ?? '');
   const entity = entities.get(entityId);
   const displayName = resolveEntityLabel(entity, props.node.attrs);
   const usage = entityUsage?.[entityId];
+
+  const handleUnlinkToPlainText = () => {
+    const pos = typeof props.getPos === 'function' ? props.getPos() : undefined;
+    if (typeof pos === 'number' && props.editor) {
+      props.editor
+        .chain()
+        .focus()
+        .insertContentAt({ from: pos, to: pos + props.node.nodeSize }, displayName)
+        .run();
+      return;
+    }
+    props.deleteNode();
+  };
 
   const chipRef = useRef<HTMLElement | null>(null);
   const [hoverRect, setHoverRect] = useState<{ left: number; top: number; bottom: number } | null>(null);
@@ -131,6 +153,15 @@ function EntityRefView(props: NodeViewProps) {
               <strong style={{ color: entity.color, fontSize: 13 }}>{entity.name}</strong>
               <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
                 <span className="badge">{entity.kind}</span>
+                {field !== 'name' && (
+                  <span className="badge">
+                    {field === 'pronoun'
+                      ? `pronoun${pronounSlot ? ` · ${pronounSlot}` : ''}`
+                      : field === 'attribute'
+                      ? attributeKey || 'attribute'
+                      : field}
+                  </span>
+                )}
                 {entity.folder && <span className="badge">{entity.folder}</span>}
                 {usage && <span className="badge">{usage.count}×</span>}
               </span>
@@ -162,13 +193,21 @@ function EntityRefView(props: NodeViewProps) {
         <InlineEntityPopover
           projectId={projectId}
           entity={entity}
-          variantId={variantId}
+          attrs={props.node.attrs}
           usage={usage}
           currentDocId={currentDocId}
           orderedDocIds={orderedDocIds}
           anchorRect={popoverRect}
-          onSelectVariant={(nextVarId) => {
-            props.updateAttributes({ variantId: nextVarId || '' });
+          onUpdateAttrs={(patch) => {
+            props.updateAttributes(patch);
+          }}
+          onUnlinkToPlainText={() => {
+            setPopoverRect(null);
+            handleUnlinkToPlainText();
+          }}
+          onDeleteChip={() => {
+            setPopoverRect(null);
+            props.deleteNode();
           }}
           onSaved={async () => {
             await onEntityUpdated?.();
@@ -192,7 +231,12 @@ export const EntityRefExtension = Node.create({
     return {
       entityId: { default: '' },
       label: { default: '' },
+      field: { default: 'name' },
       variantId: { default: '' },
+      aliasIndex: { default: null },
+      pronounSlot: { default: '' },
+      attributeKey: { default: '' },
+      capitalize: { default: false },
     };
   },
 
@@ -202,10 +246,16 @@ export const EntityRefExtension = Node.create({
         tag: 'span[data-entity-id]',
         getAttrs: (el) => {
           if (typeof el === 'string') return false;
+          const aliasIdx = el.getAttribute('data-alias-index');
           return {
             entityId: el.getAttribute('data-entity-id') || '',
             label: el.getAttribute('data-label') || el.textContent || '',
+            field: el.getAttribute('data-field') || (el.getAttribute('data-variant-id') ? 'variant' : 'name'),
             variantId: el.getAttribute('data-variant-id') || '',
+            aliasIndex: aliasIdx !== null && aliasIdx !== '' ? Number(aliasIdx) : null,
+            pronounSlot: el.getAttribute('data-pronoun-slot') || '',
+            attributeKey: el.getAttribute('data-attribute-key') || '',
+            capitalize: el.getAttribute('data-capitalize') === 'true',
           };
         },
       },
@@ -218,7 +268,14 @@ export const EntityRefExtension = Node.create({
       mergeAttributes(HTMLAttributes, {
         'data-entity-id': HTMLAttributes.entityId,
         'data-label': HTMLAttributes.label,
+        ...(HTMLAttributes.field ? { 'data-field': HTMLAttributes.field } : {}),
         ...(HTMLAttributes.variantId ? { 'data-variant-id': HTMLAttributes.variantId } : {}),
+        ...(HTMLAttributes.aliasIndex !== null && HTMLAttributes.aliasIndex !== undefined
+          ? { 'data-alias-index': String(HTMLAttributes.aliasIndex) }
+          : {}),
+        ...(HTMLAttributes.pronounSlot ? { 'data-pronoun-slot': HTMLAttributes.pronounSlot } : {}),
+        ...(HTMLAttributes.attributeKey ? { 'data-attribute-key': HTMLAttributes.attributeKey } : {}),
+        ...(HTMLAttributes.capitalize ? { 'data-capitalize': 'true' } : {}),
       }),
       HTMLAttributes.label || '@entity',
     ];

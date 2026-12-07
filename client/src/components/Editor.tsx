@@ -1,20 +1,71 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor, type Editor as TipTapEditor } from '@tiptap/react';
+import type { Mark as PMMark } from '@tiptap/pm/model';
+import type { EditorView } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import CharacterCount from '@tiptap/extension-character-count';
-import { AtSign, Blocks, Heading2, Minus, Plus, Quote, User } from 'lucide-react';
-import { BlockDisplayMode, ContentBlock, Entity, EntityKind, TipTapNode, UsageStat } from '../types';
+import { AtSign, Blocks, Heading2, MessageSquareQuote, Minus, Plus, Quote, Scissors, User } from 'lucide-react';
+import {
+  BlockDisplayMode,
+  ContentBlock,
+  Entity,
+  EntityInsertSpec,
+  EntityKind,
+  Footnote,
+  TipTapNode,
+  UsageStat,
+} from '../types';
 import { EditorRegistryContext, EntityRefExtension } from './EntityRefExtension';
+import { EntityImageExtension } from './EntityImageExtension';
 import { BlockRefExtension } from './BlockRefExtension';
+import { FootnoteAnchorMark, FootnoteRefExtension } from './FootnoteExtension';
+import {
+  ResolvedSmartTypographyPreset,
+  SmartTypographyExtension,
+} from './SmartTypographyExtension';
+import {
+  EditorSearchController,
+  SearchHighlightExtension,
+  compileClientSearchRegex,
+  findMatchRangesInPmDoc,
+  searchHighlightPluginKey,
+} from './SearchHighlightExtension';
 import { api, openDedicatedWindow } from '../api';
 import { broadcastLocalSync } from '../hooks/useProjectSync';
+import { buildEntityRefAttrs, resolveEntityLabel } from '../utils/entityHelpers';
+import { getCycleCreatingBlockIds } from '../utils/blockGraph';
+import { summarizeUniqueBlockTitle } from '../utils/blockTitleSummary';
+import {
+  BLOCK_MOVE_MIME,
+  BlockMovePayload,
+  isBlockDrag,
+  isBlockMoveDrag,
+} from '../utils/binderTree';
 import { BlockPickerModal } from '../features/editor/BlockPickerModal';
 import { EditorToolbar } from '../features/editor/EditorToolbar';
 import { EntityPickerModal } from '../features/editor/EntityPickerModal';
-import { SlashCommandDef, SlashCommandMenu, SlashMenuState } from '../features/editor/SlashCommandMenu';
+import {
+  SelectionBlockAction,
+  SelectionBlockPill,
+  detectSelectionBlockAction,
+  extractSelectionToTipTapDoc,
+} from '../features/editor/SelectionBlockPill';
+import {
+  PronounAssistCandidate,
+  PronounAssistHint,
+  PronounAssistPill,
+  collectRecentEntityIds,
+  detectPronounAssistCandidate,
+} from '../features/editor/PronounAssistPill';
+import {
+  SlashBlockOption,
+  SlashCommandDef,
+  SlashCommandMenu,
+  SlashMenuState,
+} from '../features/editor/SlashCommandMenu';
 
 interface EditorProps {
   projectId: string;
@@ -22,6 +73,8 @@ interface EditorProps {
   initialContent: TipTapNode;
   entities: Entity[];
   blocks: ContentBlock[];
+  footnotes?: Footnote[];
+  footnoteNumbers?: Map<string, number>;
   allowBlockInsertion?: boolean;
   blockDisplayMode?: BlockDisplayMode;
   onChangeBlockDisplayMode?: (mode: BlockDisplayMode) => void;
@@ -31,12 +84,79 @@ interface EditorProps {
   onNavigateToDoc?: (docId: string) => void;
   onBlockUpdated?: () => void | Promise<void>;
   onEntityUpdated?: () => void | Promise<void>;
+  onFootnoteUpdated?: () => void | Promise<void>;
+  onBlockMovedFromOtherDoc?: (
+    sourceDocId: string,
+    blockId: string,
+    occurrenceIndex: number
+  ) => void | Promise<void>;
+  onSplitAtCursor?: (beforeDoc: TipTapNode, afterDoc: TipTapNode) => void | Promise<void>;
+  splitTriggerNonce?: number;
+  onRegisterSearchController?: (ctrl: EditorSearchController | null) => void;
   pendingInsertBlock?: { id: string; nonce: number } | null;
-  pendingInsertEntity?: { entityId: string; variantId?: string; nonce: number } | null;
+  pendingInsertEntity?: (EntityInsertSpec & { nonce: number }) | null;
   fontFamily?: 'serif' | 'sans' | 'mono';
+  smartTypographyEnabled?: boolean;
+  smartTypographyPreset?: ResolvedSmartTypographyPreset;
+  typewriterScroll?: boolean;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   placeholder?: string;
   autoFocus?: boolean;
   onChange: (doc: TipTapNode, wordCount: number) => void;
+}
+
+interface BlockDropIndicator {
+  left: number;
+  top: number;
+  width: number;
+}
+
+function resolveBlockDropTarget(
+  view: EditorView,
+  clientX: number,
+  clientY: number
+): { pos: number; indicator: BlockDropIndicator | null } {
+  const doc = view.state.doc;
+  if (doc.childCount === 0) {
+    return { pos: doc.content.size, indicator: null };
+  }
+
+  const coords = view.posAtCoords({ left: clientX, top: clientY });
+  if (!coords) {
+    return { pos: doc.content.size, indicator: null };
+  }
+
+  const $pos = doc.resolve(coords.pos);
+  let blockStart: number;
+  let blockEnd: number;
+  if ($pos.depth >= 1) {
+    blockStart = $pos.before(1);
+    blockEnd = $pos.after(1);
+  } else {
+    const childIdx = Math.min($pos.index(0), doc.childCount - 1);
+    let offset = 0;
+    for (let i = 0; i < childIdx; i++) {
+      offset += doc.child(i).nodeSize;
+    }
+    blockStart = offset;
+    blockEnd = offset + doc.child(childIdx).nodeSize;
+  }
+
+  const domNode = view.nodeDOM(blockStart);
+  if (domNode instanceof HTMLElement) {
+    const rect = domNode.getBoundingClientRect();
+    const before = clientY < rect.top + rect.height / 2;
+    return {
+      pos: before ? blockStart : blockEnd,
+      indicator: {
+        left: rect.left,
+        top: before ? rect.top - 2 : rect.bottom + 2,
+        width: rect.width,
+      },
+    };
+  }
+
+  return { pos: blockEnd, indicator: null };
 }
 
 export function Editor({
@@ -45,6 +165,8 @@ export function Editor({
   initialContent,
   entities,
   blocks,
+  footnotes = [],
+  footnoteNumbers,
   allowBlockInsertion = true,
   blockDisplayMode = 'card',
   onChangeBlockDisplayMode,
@@ -54,9 +176,18 @@ export function Editor({
   onNavigateToDoc,
   onBlockUpdated,
   onEntityUpdated,
+  onFootnoteUpdated,
+  onBlockMovedFromOtherDoc,
+  onSplitAtCursor,
+  splitTriggerNonce = 0,
+  onRegisterSearchController,
   pendingInsertBlock,
   pendingInsertEntity,
   fontFamily = 'serif',
+  smartTypographyEnabled = true,
+  smartTypographyPreset = 'en',
+  typewriterScroll = false,
+  scrollContainerRef,
   placeholder = 'Start writing… (type / for commands, @ for entities)',
   autoFocus = false,
   onChange,
@@ -69,14 +200,38 @@ export function Editor({
   const [newBlockFolder, setNewBlockFolder] = useState('');
   const [autoEditBlockId, setAutoEditBlockId] = useState<string | null>(null);
   const [autoEditEntityId, setAutoEditEntityId] = useState<string | null>(null);
+  const [autoEditFootnoteId, setAutoEditFootnoteId] = useState<string | null>(null);
   const [localBlocks, setLocalBlocks] = useState<ContentBlock[]>([]);
   const [localEntities, setLocalEntities] = useState<Entity[]>([]);
+  const [localFootnotes, setLocalFootnotes] = useState<Footnote[]>([]);
   const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [pronounHint, setPronounHint] = useState<PronounAssistHint | null>(null);
+  const [selectionBlockAction, setSelectionBlockAction] = useState<SelectionBlockAction | null>(null);
+  const [convertingSelectionMode, setConvertingSelectionMode] = useState<'single' | 'split' | 'footnote' | null>(null);
+  const [blockDropIndicator, setBlockDropIndicator] = useState<BlockDropIndicator | null>(null);
+  const [linkPopoverNonce, setLinkPopoverNonce] = useState(0);
+  const docIdRef = useRef(docId);
+  docIdRef.current = docId;
+  const smartTypoEnabledRef = useRef(smartTypographyEnabled);
+  smartTypoEnabledRef.current = smartTypographyEnabled;
+  const smartTypoPresetRef = useRef<ResolvedSmartTypographyPreset>(smartTypographyPreset);
+  smartTypoPresetRef.current = smartTypographyPreset;
+  const typewriterScrollRef = useRef(typewriterScroll);
+  typewriterScrollRef.current = typewriterScroll;
+  const scrollContainerRefStable = useRef(scrollContainerRef);
+  scrollContainerRefStable.current = scrollContainerRef;
+  const onBlockMovedFromOtherDocRef = useRef(onBlockMovedFromOtherDoc);
+  onBlockMovedFromOtherDocRef.current = onBlockMovedFromOtherDoc;
   const lastInsertedNonce = useRef<number>(0);
   const lastInsertedEntityNonce = useRef<number>(0);
+  const lastSplitNonceRef = useRef<number>(0);
+  const onSplitAtCursorRef = useRef(onSplitAtCursor);
+  onSplitAtCursorRef.current = onSplitAtCursor;
   const dismissedSlashPosRef = useRef<number | null>(null);
   const knownBlockIdsRef = useRef<Set<string>>(new Set(blocks.map((b) => b.id)));
+  const knownEntitiesRef = useRef<Map<string, Entity>>(new Map(entities.map((e) => [e.id, e])));
+  const knownFootnoteIdsRef = useRef<Set<string>>(new Set(footnotes.map((f) => f.id)));
 
   const entityMap = useMemo(() => {
     const map = new Map<string, Entity>();
@@ -84,6 +239,8 @@ export function Editor({
     for (const e of entities) map.set(e.id, e);
     return map;
   }, [entities, localEntities]);
+  const entityMapRef = useRef(entityMap);
+  entityMapRef.current = entityMap;
 
   const blockMap = useMemo(() => {
     const map = new Map<string, ContentBlock>();
@@ -92,6 +249,42 @@ export function Editor({
     return map;
   }, [blocks, localBlocks]);
 
+  const footnoteMap = useMemo(() => {
+    const map = new Map<string, Footnote>();
+    for (const f of localFootnotes) map.set(f.id, f);
+    for (const f of footnotes) map.set(f.id, f);
+    return map;
+  }, [footnotes, localFootnotes]);
+
+  const effectiveFootnoteNumbers = useMemo(() => {
+    const map = new Map<string, number>(footnoteNumbers ?? []);
+    let nextNum = map.size + 1;
+    for (const f of localFootnotes) {
+      if (!map.has(f.id)) {
+        map.set(f.id, nextNum++);
+      }
+    }
+    return map;
+  }, [footnoteNumbers, localFootnotes]);
+
+  const allKnownBlocks = useMemo(() => Array.from(blockMap.values()), [blockMap]);
+  const blockMapRef = useRef(blockMap);
+  blockMapRef.current = blockMap;
+  const allowBlockInsertionRef = useRef(allowBlockInsertion);
+  allowBlockInsertionRef.current = allowBlockInsertion;
+  const selectionBlockActionRef = useRef<SelectionBlockAction | null>(null);
+  selectionBlockActionRef.current = selectionBlockAction;
+  const currentEditingBlockId = useMemo(
+    () => allKnownBlocks.find((b) => docId.startsWith(`block-${b.id}-`))?.id ?? null,
+    [allKnownBlocks, docId]
+  );
+  const cycleBlockedIds = useMemo(
+    () => getCycleCreatingBlockIds(currentEditingBlockId, allKnownBlocks),
+    [currentEditingBlockId, allKnownBlocks]
+  );
+  const cycleBlockedIdsRef = useRef<Set<string>>(new Set());
+  cycleBlockedIdsRef.current = cycleBlockedIds;
+
   const slashCommands = useMemo<SlashCommandDef[]>(() => {
     const list: SlashCommandDef[] = [];
     if (allowBlockInsertion) {
@@ -99,18 +292,18 @@ export function Editor({
         {
           id: 'block',
           command: '/block',
-          title: 'Create Content Block',
-          description: 'Create a new reusable block right here and edit inline',
-          keywords: ['block', 'new', 'create', 'reusable', 'snippet'],
-          icon: <Plus size={14} />,
+          title: 'Content Block',
+          description: 'Insert or create a reusable block — or type /block.name',
+          keywords: ['block', 'insert', 'reuse', 'link', 'new', 'create', 'snippet'],
+          icon: <Blocks size={14} />,
         },
         {
-          id: 'insert-block',
-          command: '/insert-block',
-          title: 'Insert Content Block',
-          description: 'Insert an existing reusable block from your library',
-          keywords: ['insert-block', 'insert', 'block', 'reuse', 'link'],
-          icon: <Blocks size={14} />,
+          id: 'footnote',
+          command: '/footnote',
+          title: 'Footnote',
+          description: 'Attach a spot footnote at cursor (deletes safely without touching prose)',
+          keywords: ['footnote', 'note', 'citation', 'reference', 'fußnote'],
+          icon: <MessageSquareQuote size={14} />,
         }
       );
     }
@@ -164,11 +357,21 @@ export function Editor({
         icon: <Minus size={14} />,
       }
     );
+    if (onSplitAtCursor) {
+      list.push({
+        id: 'split',
+        command: '/split',
+        title: 'Split Section Here',
+        description: 'Split this section into two right at the cursor',
+        keywords: ['split', 'break', 'chapter', 'divide', 'separate'],
+        icon: <Scissors size={14} />,
+      });
+    }
     return list;
-  }, [allowBlockInsertion]);
+  }, [allowBlockInsertion, onSplitAtCursor]);
 
   const filteredSlashCommands = useMemo(() => {
-    if (!slashMenu) return [];
+    if (!slashMenu || slashMenu.mode !== 'commands') return [];
     const q = slashMenu.query.trim().toLowerCase();
     if (!q) return slashCommands;
     const matches = slashCommands.filter(
@@ -185,58 +388,128 @@ export function Editor({
     return matches;
   }, [slashCommands, slashMenu]);
 
+  const slashBlockOptions = useMemo<SlashBlockOption[]>(() => {
+    if (!slashMenu || slashMenu.mode !== 'blocks') return [];
+
+    const q = slashMenu.query.trim().toLowerCase();
+    const candidates = allKnownBlocks.filter((b) => {
+      if (cycleBlockedIds.has(b.id)) return false;
+      if (!q) return true;
+      return (
+        b.title.toLowerCase().includes(q) ||
+        (b.folder ?? '').toLowerCase().includes(q) ||
+        (b.tags ?? []).some((t) => t.toLowerCase().includes(q))
+      );
+    });
+    candidates.sort((a, b) => {
+      if (q) {
+        const aStarts = a.title.toLowerCase().startsWith(q) ? 0 : 1;
+        const bStarts = b.title.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+      }
+      return a.title.localeCompare(b.title);
+    });
+
+    const out: SlashBlockOption[] = candidates.map((block) => ({ kind: 'existing', block }));
+    const trimmed = slashMenu.query.trim();
+    const hasExact = candidates.some((b) => b.title.trim().toLowerCase() === q);
+    if (trimmed && !hasExact) {
+      out.push({ kind: 'create', title: trimmed });
+    }
+    return out;
+  }, [slashMenu, allKnownBlocks, cycleBlockedIds]);
+
   const slashMenuRef = useRef<SlashMenuState | null>(null);
   slashMenuRef.current = slashMenu;
   const slashCommandsRef = useRef<SlashCommandDef[]>([]);
   slashCommandsRef.current = filteredSlashCommands;
+  const slashBlockOptionsRef = useRef<SlashBlockOption[]>([]);
+  slashBlockOptionsRef.current = slashBlockOptions;
   const slashIndexRef = useRef<number>(0);
   slashIndexRef.current = slashIndex;
+  const pronounHintRef = useRef<PronounAssistHint | null>(null);
+  pronounHintRef.current = pronounHint;
+  const pickerModeRef = useRef<'entity' | 'block' | null>(null);
+  pickerModeRef.current = pickerMode;
   const executeSlashCommandRef = useRef<(cmd: SlashCommandDef) => Promise<void>>(async () => {});
+  const executeSlashBlockOptionRef = useRef<(opt: SlashBlockOption) => Promise<void>>(async () => {});
+  const acceptPronounHintRef = useRef<(hint: PronounAssistHint, candidate: PronounAssistCandidate) => void>(() => {});
 
-  const detectSlashMenu = useCallback((ed: TipTapEditor) => {
-    const { selection } = ed.state;
-    if (!selection.empty || !selection.$from.parent.isTextblock || selection.$from.parent.type.name === 'codeBlock') {
-      dismissedSlashPosRef.current = null;
-      setSlashMenu(null);
-      return;
-    }
+  const performSplitAtCursor = useCallback(
+    async (ed: TipTapEditor) => {
+      if (!onSplitAtCursorRef.current) return;
+      const { from } = ed.state.selection;
+      const pmDoc = ed.state.doc;
+      const rawBefore = pmDoc.cut(0, from).toJSON() as TipTapNode;
+      const rawAfter = pmDoc.cut(from).toJSON() as TipTapNode;
+      const ensureContent = (d: TipTapNode): TipTapNode => ({
+        type: 'doc',
+        content: Array.isArray(d.content) && d.content.length > 0 ? d.content : [{ type: 'paragraph' }],
+      });
+      await onSplitAtCursorRef.current(ensureContent(rawBefore), ensureContent(rawAfter));
+    },
+    []
+  );
 
-    const textBefore = selection.$from.parent.textBetween(0, selection.$from.parentOffset, '\uFFFC', '\uFFFC');
-    const match = /(?:^|\s)(\/[a-zA-Z0-9-]*)$/.exec(textBefore);
-    if (!match) {
-      dismissedSlashPosRef.current = null;
-      setSlashMenu(null);
-      return;
-    }
-
-    const from = selection.$from.pos - match[1].length;
-    const to = selection.$from.pos;
-    const query = match[1].slice(1).toLowerCase();
-
-    if (dismissedSlashPosRef.current === from) {
-      setSlashMenu(null);
-      return;
-    }
-
-    let left = 24;
-    let top = 120;
-    let placeAbove = false;
-    try {
-      const coords = ed.view.coordsAtPos(from);
-      left = Math.min(window.innerWidth - 320, Math.max(12, coords.left));
-      placeAbove = coords.bottom + 290 > window.innerHeight && coords.top > 290;
-      top = placeAbove ? coords.top - 6 : coords.bottom + 6;
-    } catch {
-      // ignore fallback coords
-    }
-
-    setSlashMenu((prev) => {
-      if (!prev || prev.from !== from || prev.query !== query) {
-        setSlashIndex(0);
+  const detectSlashMenu = useCallback(
+    (ed: TipTapEditor) => {
+      const { selection } = ed.state;
+      if (!selection.empty || !selection.$from.parent.isTextblock || selection.$from.parent.type.name === 'codeBlock') {
+        dismissedSlashPosRef.current = null;
+        setSlashMenu(null);
+        return;
       }
-      return { from, to, query, left, top, placeAbove };
-    });
-  }, []);
+
+      const textBefore = selection.$from.parent.textBetween(0, selection.$from.parentOffset, '\uFFFC', '\uFFFC');
+      const blockMatch = allowBlockInsertion ? /(?:^|\s)(\/block\.[^\n]*)$/i.exec(textBefore) : null;
+      let mode: 'commands' | 'blocks' = 'commands';
+      let rawToken = '';
+      let query = '';
+
+      if (blockMatch && blockMatch[1].length <= 68 && !/\s{2}/.test(blockMatch[1])) {
+        mode = 'blocks';
+        rawToken = blockMatch[1];
+        query = rawToken.slice('/block.'.length);
+      } else {
+        const match = /(?:^|\s)(\/[a-zA-Z0-9-]*)$/.exec(textBefore);
+        if (!match) {
+          dismissedSlashPosRef.current = null;
+          setSlashMenu(null);
+          return;
+        }
+        rawToken = match[1];
+        query = rawToken.slice(1).toLowerCase();
+      }
+
+      const from = selection.$from.pos - rawToken.length;
+      const to = selection.$from.pos;
+
+      if (dismissedSlashPosRef.current === from) {
+        setSlashMenu(null);
+        return;
+      }
+
+      let left = 24;
+      let top = 120;
+      let placeAbove = false;
+      try {
+        const coords = ed.view.coordsAtPos(from);
+        left = Math.min(window.innerWidth - 360, Math.max(12, coords.left));
+        placeAbove = coords.bottom + 290 > window.innerHeight && coords.top > 290;
+        top = placeAbove ? coords.top - 6 : coords.bottom + 6;
+      } catch {
+        // ignore fallback coords
+      }
+
+      setSlashMenu((prev) => {
+        if (!prev || prev.from !== from || prev.query !== query || prev.mode !== mode) {
+          setSlashIndex(0);
+        }
+        return { mode, from, to, query, left, top, placeAbove };
+      });
+    },
+    [allowBlockInsertion]
+  );
 
   const editor = useEditor({
     extensions: [
@@ -246,7 +519,15 @@ export function Editor({
       Placeholder.configure({ placeholder }),
       CharacterCount,
       EntityRefExtension,
+      EntityImageExtension,
       BlockRefExtension,
+      FootnoteAnchorMark,
+      FootnoteRefExtension,
+      SmartTypographyExtension.configure({
+        enabledRef: smartTypoEnabledRef,
+        presetRef: smartTypoPresetRef,
+      }),
+      SearchHighlightExtension,
     ],
     content: initialContent,
     editorProps: {
@@ -256,22 +537,30 @@ export function Editor({
       handleKeyDown: (_view, event) => {
         const activeSlash = slashMenuRef.current;
         if (activeSlash) {
-          const cmds = slashCommandsRef.current;
+          const itemCount =
+            activeSlash.mode === 'blocks'
+              ? slashBlockOptionsRef.current.length
+              : slashCommandsRef.current.length;
           if (event.key === 'ArrowDown') {
             event.preventDefault();
-            if (cmds.length > 0) setSlashIndex((idx) => (idx + 1) % cmds.length);
+            if (itemCount > 0) setSlashIndex((idx) => (idx + 1) % itemCount);
             return true;
           }
           if (event.key === 'ArrowUp') {
             event.preventDefault();
-            if (cmds.length > 0) setSlashIndex((idx) => (idx - 1 + cmds.length) % cmds.length);
+            if (itemCount > 0) setSlashIndex((idx) => (idx - 1 + itemCount) % itemCount);
             return true;
           }
           if (event.key === 'Enter' || event.key === 'Tab') {
-            if (cmds.length > 0) {
+            if (itemCount > 0) {
               event.preventDefault();
-              const chosen = cmds[Math.min(slashIndexRef.current, cmds.length - 1)];
-              if (chosen) void executeSlashCommandRef.current(chosen);
+              if (activeSlash.mode === 'blocks') {
+                const chosen = slashBlockOptionsRef.current[Math.min(slashIndexRef.current, itemCount - 1)];
+                if (chosen) void executeSlashBlockOptionRef.current(chosen);
+              } else {
+                const chosen = slashCommandsRef.current[Math.min(slashIndexRef.current, itemCount - 1)];
+                if (chosen) void executeSlashCommandRef.current(chosen);
+              }
               return true;
             }
           }
@@ -283,9 +572,44 @@ export function Editor({
           }
         }
 
+        const activeHint = pronounHintRef.current;
+        if (activeHint && !pickerModeRef.current && !event.metaKey && !event.ctrlKey && !event.altKey) {
+          if (event.key === 'Tab' && activeHint.candidates.length === 1) {
+            event.preventDefault();
+            acceptPronounHintRef.current(activeHint, activeHint.candidates[0]);
+            return true;
+          }
+          if ((event.key === '1' || event.key === '2') && activeHint.candidates.length > 1) {
+            const picked = activeHint.candidates[Number(event.key) - 1];
+            if (picked) {
+              event.preventDefault();
+              acceptPronounHintRef.current(activeHint, picked);
+              return true;
+            }
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            setPronounHint(null);
+            return true;
+          }
+        }
+
+        if (event.key === 'Escape' && selectionBlockActionRef.current) {
+          event.preventDefault();
+          setSelectionBlockAction(null);
+          return true;
+        }
+
+        if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+          event.preventDefault();
+          setLinkPopoverNonce((n) => n + 1);
+          return true;
+        }
+
         if (event.key === '@' && !event.metaKey && !event.ctrlKey) {
           event.preventDefault();
           setSlashMenu(null);
+          setPronounHint(null);
           setPickerQuery('');
           setEntityKindFilter('all');
           setPickerMode('entity');
@@ -293,29 +617,133 @@ export function Editor({
         }
         return false;
       },
+      handleDOMEvents: {
+        dragover: (view, event) => {
+          if (isBlockMoveDrag(event.dataTransfer) || isBlockDrag(event.dataTransfer)) {
+            event.preventDefault();
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = isBlockMoveDrag(event.dataTransfer) ? 'move' : 'copy';
+            }
+            const { indicator } = resolveBlockDropTarget(view, event.clientX, event.clientY);
+            setBlockDropIndicator(indicator);
+            return true;
+          }
+          return false;
+        },
+        dragleave: (view, event) => {
+          const related = event.relatedTarget as Node | null;
+          if (!related || !view.dom.contains(related)) {
+            setBlockDropIndicator(null);
+          }
+          return false;
+        },
+      },
       handleDrop: (view, event) => {
+        setBlockDropIndicator(null);
+        const moveRaw = event.dataTransfer?.getData(BLOCK_MOVE_MIME);
+        if (moveRaw) {
+          event.preventDefault();
+          let payload: BlockMovePayload | null = null;
+          try {
+            payload = JSON.parse(moveRaw) as BlockMovePayload;
+          } catch {
+            return false;
+          }
+          if (!payload?.blockId || cycleBlockedIdsRef.current.has(payload.blockId)) {
+            return true;
+          }
+          const blockType = view.state.schema.nodes.blockRef;
+          if (!blockType) return false;
+
+          const { pos: dropPos } = resolveBlockDropTarget(view, event.clientX, event.clientY);
+          const attrs = {
+            blockId: payload.blockId,
+            displayMode: payload.displayMode || 'inherit',
+          };
+
+          if (payload.sourceDocId === docIdRef.current) {
+            let srcFrom: number | null = null;
+            let srcTo: number | null = null;
+
+            if (typeof payload.sourcePos === 'number') {
+              const maybe = view.state.doc.nodeAt(payload.sourcePos);
+              if (maybe?.type.name === 'blockRef' && String(maybe.attrs.blockId ?? '') === payload.blockId) {
+                srcFrom = payload.sourcePos;
+                srcTo = payload.sourcePos + maybe.nodeSize;
+              }
+            }
+
+            if (srcFrom === null) {
+              let seen = 0;
+              view.state.doc.descendants((node, pos) => {
+                if (srcFrom !== null) return false;
+                if (node.type.name === 'blockRef' && String(node.attrs.blockId ?? '') === payload.blockId) {
+                  if (seen === payload.occurrenceIndex) {
+                    srcFrom = pos;
+                    srcTo = pos + node.nodeSize;
+                    return false;
+                  }
+                  seen++;
+                }
+              });
+            }
+
+            if (srcFrom !== null && srcTo !== null) {
+              if (dropPos >= srcFrom && dropPos <= srcTo) {
+                return true;
+              }
+              const tr = view.state.tr;
+              if (dropPos > srcTo) {
+                tr.insert(dropPos, blockType.create(attrs));
+                tr.delete(srcFrom, srcTo);
+              } else {
+                tr.delete(srcFrom, srcTo);
+                tr.insert(dropPos, blockType.create(attrs));
+              }
+              view.dispatch(tr);
+              return true;
+            }
+          }
+
+          view.dispatch(view.state.tr.insert(dropPos, blockType.create(attrs)));
+          if (payload.sourceDocId && payload.sourceDocId !== docIdRef.current) {
+            void onBlockMovedFromOtherDocRef.current?.(
+              payload.sourceDocId,
+              payload.blockId,
+              payload.occurrenceIndex
+            );
+          }
+          return true;
+        }
+
         const entityRaw = event.dataTransfer?.getData('application/x-trithemius-entity');
         if (entityRaw) {
           event.preventDefault();
-          const entityType = view.state.schema.nodes.entityRef;
-          if (!entityType) return false;
-          let entityId = entityRaw;
-          let variantId = '';
+          let spec: EntityInsertSpec = { entityId: entityRaw };
           try {
-            const parsed = JSON.parse(entityRaw) as { entityId?: string; variantId?: string };
-            if (parsed.entityId) entityId = parsed.entityId;
-            if (parsed.variantId) variantId = parsed.variantId;
+            const parsed = JSON.parse(entityRaw) as Partial<EntityInsertSpec>;
+            if (parsed.entityId) {
+              spec = { entityId: parsed.entityId, ...parsed };
+            }
           } catch {
             // plain id string
           }
-          const ent = entityMap.get(entityId);
+          const ent = entityMapRef.current.get(spec.entityId);
           const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
           const insertPos = coords?.pos ?? view.state.selection.to;
-          const node = entityType.create({
-            entityId,
-            label: ent?.name ?? '@entity',
-            ...(variantId ? { variantId } : {}),
-          });
+          if (spec.insertImage) {
+            const imageType = view.state.schema.nodes.entityImage;
+            if (!imageType) return false;
+            const imgNode = imageType.create({ entityId: spec.entityId, size: 'medium', showCaption: true });
+            view.dispatch(view.state.tr.insert(insertPos, imgNode));
+            return true;
+          }
+          const entityType = view.state.schema.nodes.entityRef;
+          if (!entityType) return false;
+          const attrs = ent
+            ? buildEntityRefAttrs(ent, spec)
+            : { entityId: spec.entityId, label: '@entity', ...(spec.variantId ? { variantId: spec.variantId } : {}) };
+          const node = entityType.create(attrs);
           let tr = view.state.tr.insert(insertPos, node);
           tr = tr.insertText(' ', insertPos + node.nodeSize);
           view.dispatch(tr);
@@ -324,25 +752,187 @@ export function Editor({
         const blockId = event.dataTransfer?.getData('application/x-trithemius-block');
         if (!blockId) return false;
         event.preventDefault();
+        if (cycleBlockedIdsRef.current.has(blockId)) return true;
         const blockType = view.state.schema.nodes.blockRef;
         if (!blockType) return false;
-        const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
-        const insertPos = coords?.pos ?? view.state.selection.to;
+        const { pos: insertPos } = resolveBlockDropTarget(view, event.clientX, event.clientY);
         const tr = view.state.tr.insert(insertPos, blockType.create({ blockId }));
         view.dispatch(tr);
         return true;
       },
     },
     onUpdate: ({ editor: ed }) => {
+      const presentFootnoteRefs = new Set<string>();
+      const anchorMarkType = ed.state.schema.marks.footnoteAnchor;
+      const anchorHits: Array<{ footnoteId: string; from: number; to: number; mark: PMMark }> = [];
+      ed.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'footnoteRef' && node.attrs?.footnoteId) {
+          presentFootnoteRefs.add(String(node.attrs.footnoteId));
+        } else if (node.isText && anchorMarkType) {
+          for (const m of node.marks) {
+            if (m.type === anchorMarkType && m.attrs?.footnoteId) {
+              anchorHits.push({
+                footnoteId: String(m.attrs.footnoteId),
+                from: pos,
+                to: pos + node.nodeSize,
+                mark: m,
+              });
+            }
+          }
+        }
+      });
+      const orphanedAnchors = anchorHits.filter((a) => !presentFootnoteRefs.has(a.footnoteId));
+      if (orphanedAnchors.length > 0) {
+        const tr = ed.state.tr;
+        for (const orph of orphanedAnchors) {
+          tr.removeMark(orph.from, orph.to, orph.mark);
+        }
+        tr.setMeta('addToHistory', false);
+        ed.view.dispatch(tr);
+        return;
+      }
+
       const json = ed.getJSON() as TipTapNode;
       const words = ed.storage.characterCount?.words() ?? 0;
       onChange(json, words);
       detectSlashMenu(ed);
+      setPronounHint(detectPronounAssistCandidate(ed, entityMapRef.current));
+      setSelectionBlockAction(
+        detectSelectionBlockAction(ed, entityMapRef.current, blockMapRef.current, allowBlockInsertionRef.current)
+      );
     },
     onSelectionUpdate: ({ editor: ed }) => {
       detectSlashMenu(ed);
+      setPronounHint(null);
+      setSelectionBlockAction(
+        detectSelectionBlockAction(ed, entityMapRef.current, blockMapRef.current, allowBlockInsertionRef.current)
+      );
+      const container = scrollContainerRefStable.current?.current;
+      if (typewriterScrollRef.current && ed.isFocused && container) {
+        try {
+          const coords = ed.view.coordsAtPos(ed.state.selection.head);
+          const rect = container.getBoundingClientRect();
+          const desiredY = rect.top + rect.height * 0.45;
+          if (Math.abs(coords.top - desiredY) > 18) {
+            container.scrollBy({ top: coords.top - desiredY, behavior: 'smooth' });
+          }
+        } catch {
+          // ignore invalid coords
+        }
+      }
+    },
+    onBlur: () => {
+      setPronounHint(null);
+      setSelectionBlockAction(null);
     },
   });
+
+  useEffect(() => {
+    if (!editor || splitTriggerNonce <= 0 || splitTriggerNonce === lastSplitNonceRef.current) return;
+    lastSplitNonceRef.current = splitTriggerNonce;
+    void performSplitAtCursor(editor);
+  }, [editor, splitTriggerNonce, performSplitAtCursor]);
+
+  useEffect(() => {
+    if (!onRegisterSearchController) return;
+    if (!editor || editor.isDestroyed) {
+      onRegisterSearchController(null);
+      return;
+    }
+
+    const scrollPosIntoView = (pos: number) => {
+      try {
+        const resolvedDom = editor.view.domAtPos(pos).node;
+        const el = resolvedDom instanceof Element ? resolvedDom : resolvedDom.parentElement;
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch {
+        // ignore invalid DOM position
+      }
+    };
+
+    const controller: EditorSearchController = {
+      docId,
+      getSelectedText: () => {
+        const { from, to } = editor.state.selection;
+        if (from === to) return '';
+        return editor.state.doc.textBetween(from, to, ' ', ' ').trim();
+      },
+      setHighlight: (opts) => {
+        const { ranges, error } = findMatchRangesInPmDoc(editor.state.doc, opts);
+        const clampedIdx =
+          ranges.length === 0 ? -1 : Math.max(0, Math.min(opts.activeIndex, ranges.length - 1));
+        const tr = editor.state.tr
+          .setMeta(searchHighlightPluginKey, {
+            query: opts.query,
+            matchCase: opts.matchCase,
+            wholeWord: opts.wholeWord,
+            regex: opts.regex,
+            activeIndex: clampedIdx,
+          })
+          .setMeta('addToHistory', false);
+        editor.view.dispatch(tr);
+        if (opts.scrollIntoView && clampedIdx >= 0 && ranges[clampedIdx]) {
+          scrollPosIntoView(ranges[clampedIdx].from);
+        }
+        return { matchCount: ranges.length, error };
+      },
+      replaceAt: (opts, activeIndex, replacement) => {
+        const { ranges } = findMatchRangesInPmDoc(editor.state.doc, opts);
+        if (ranges.length === 0) return { nextCount: 0, nextIndex: -1 };
+        const idx = Math.max(0, Math.min(activeIndex, ranges.length - 1));
+        const target = ranges[idx];
+        const { re } = compileClientSearchRegex(opts);
+        const singleRe = opts.regex && re ? new RegExp(re.source, re.flags.replace(/g/g, '')) : null;
+        const repText = singleRe ? target.text.replace(singleRe, replacement) : replacement;
+
+        const tr = editor.state.tr.insertText(repText, target.from, target.to);
+        editor.view.dispatch(tr);
+
+        const after = findMatchRangesInPmDoc(editor.state.doc, opts).ranges;
+        const nextIndex = after.length === 0 ? -1 : idx % after.length;
+        const metaTr = editor.state.tr
+          .setMeta(searchHighlightPluginKey, {
+            query: opts.query,
+            matchCase: opts.matchCase,
+            wholeWord: opts.wholeWord,
+            regex: opts.regex,
+            activeIndex: nextIndex,
+          })
+          .setMeta('addToHistory', false);
+        editor.view.dispatch(metaTr);
+        if (nextIndex >= 0 && after[nextIndex]) {
+          scrollPosIntoView(after[nextIndex].from);
+        }
+        return { nextCount: after.length, nextIndex };
+      },
+      replaceAll: (opts, replacement) => {
+        const { ranges } = findMatchRangesInPmDoc(editor.state.doc, opts);
+        if (ranges.length === 0) return 0;
+        const { re } = compileClientSearchRegex(opts);
+        const singleRe = opts.regex && re ? new RegExp(re.source, re.flags.replace(/g/g, '')) : null;
+        const tr = editor.state.tr;
+        for (let i = ranges.length - 1; i >= 0; i--) {
+          const r = ranges[i];
+          const repText = singleRe ? r.text.replace(singleRe, replacement) : replacement;
+          tr.insertText(repText, r.from, r.to);
+        }
+        tr.setMeta(searchHighlightPluginKey, {
+          query: opts.query,
+          matchCase: opts.matchCase,
+          wholeWord: opts.wholeWord,
+          regex: opts.regex,
+          activeIndex: -1,
+        });
+        editor.view.dispatch(tr);
+        return ranges.length;
+      },
+    };
+
+    onRegisterSearchController(controller);
+    return () => {
+      onRegisterSearchController(null);
+    };
+  }, [editor, docId, onRegisterSearchController]);
 
   const executeSlashCommand = async (cmd: SlashCommandDef) => {
     if (!editor) return;
@@ -358,17 +948,12 @@ export function Editor({
 
     switch (cmd.id) {
       case 'block': {
-        const { block } = await api.createBlock(projectId, { title: 'Untitled Block' });
-        setLocalBlocks((prev) => [...prev.filter((b) => b.id !== block.id), block]);
-        broadcastLocalSync(projectId, 'blocks');
-        setAutoEditBlockId(block.id);
-        editor.chain().focus().insertContent({ type: 'blockRef', attrs: { blockId: block.id } }).run();
-        await onBlockUpdated?.();
-        break;
-      }
-      case 'insert-block': {
         setPickerQuery('');
         setPickerMode('block');
+        break;
+      }
+      case 'footnote': {
+        await createFootnoteAtSelectionRef.current();
         break;
       }
       case 'character': {
@@ -412,9 +997,39 @@ export function Editor({
         editor.chain().focus().setHorizontalRule().run();
         break;
       }
+      case 'split': {
+        await performSplitAtCursor(editor);
+        break;
+      }
     }
   };
   executeSlashCommandRef.current = executeSlashCommand;
+
+  const executeSlashBlockOption = async (opt: SlashBlockOption) => {
+    if (!editor) return;
+    const range = slashMenuRef.current;
+    dismissedSlashPosRef.current = null;
+    setSlashMenu(null);
+
+    if (range) {
+      editor.chain().focus().deleteRange({ from: range.from, to: range.to }).run();
+    } else {
+      editor.commands.focus();
+    }
+
+    if (opt.kind === 'existing') {
+      editor.chain().focus().insertContent({ type: 'blockRef', attrs: { blockId: opt.block.id } }).run();
+      return;
+    }
+
+    const { block } = await api.createBlock(projectId, { title: opt.title });
+    setLocalBlocks((prev) => [...prev.filter((b) => b.id !== block.id), block]);
+    broadcastLocalSync(projectId, 'blocks');
+    setAutoEditBlockId(block.id);
+    editor.chain().focus().insertContent({ type: 'blockRef', attrs: { blockId: block.id } }).run();
+    await onBlockUpdated?.();
+  };
+  executeSlashBlockOptionRef.current = executeSlashBlockOption;
 
   useEffect(() => {
     if (!slashMenu) return;
@@ -431,6 +1046,7 @@ export function Editor({
   useEffect(() => {
     if (!editor) return;
     setSlashMenu(null);
+    setSelectionBlockAction(null);
     dismissedSlashPosRef.current = null;
     editor.commands.setContent(initialContent, false);
     if (autoFocus) {
@@ -440,14 +1056,37 @@ export function Editor({
   }, [docId, editor]);
 
   useEffect(() => {
+    if (!selectionBlockAction) return;
+    const clear = () => setSelectionBlockAction(null);
+    window.addEventListener('scroll', clear, true);
+    window.addEventListener('resize', clear);
+    return () => {
+      window.removeEventListener('scroll', clear, true);
+      window.removeEventListener('resize', clear);
+    };
+  }, [selectionBlockAction]);
+
+  useEffect(() => {
+    if (!blockDropIndicator) return;
+    const clear = () => setBlockDropIndicator(null);
+    window.addEventListener('dragend', clear);
+    window.addEventListener('drop', clear);
+    return () => {
+      window.removeEventListener('dragend', clear);
+      window.removeEventListener('drop', clear);
+    };
+  }, [blockDropIndicator]);
+
+  useEffect(() => {
     if (!editor || !pendingInsertBlock || pendingInsertBlock.nonce === lastInsertedNonce.current) return;
     lastInsertedNonce.current = pendingInsertBlock.nonce;
+    if (cycleBlockedIds.has(pendingInsertBlock.id)) return;
     editor
       .chain()
       .focus()
       .insertContent({ type: 'blockRef', attrs: { blockId: pendingInsertBlock.id } })
       .run();
-  }, [editor, pendingInsertBlock]);
+  }, [editor, pendingInsertBlock, cycleBlockedIds]);
 
   useEffect(() => {
     const currentIds = new Set(blocks.map((b) => b.id));
@@ -484,58 +1123,187 @@ export function Editor({
   }, [blocks, editor]);
 
   useEffect(() => {
+    const currentMap = new Map(entities.map((e) => [e.id, e]));
+    const removedMap = new Map<string, Entity>();
+    for (const [prevId, prevEnt] of knownEntitiesRef.current.entries()) {
+      if (!currentMap.has(prevId)) {
+        removedMap.set(prevId, prevEnt);
+      }
+    }
+    knownEntitiesRef.current = currentMap;
+
+    if (removedMap.size > 0 || currentMap.size > 0) {
+      setLocalEntities((prev) =>
+        prev.filter((e) => !removedMap.has(e.id) && !currentMap.has(e.id))
+      );
+    }
+
+    if (removedMap.size > 0 && editor && !editor.isDestroyed) {
+      const ops: Array<
+        | { kind: 'flatten'; from: number; to: number; text: string }
+        | { kind: 'remove'; from: number; to: number }
+      > = [];
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'entityRef') {
+          const eid = String(node.attrs.entityId ?? '');
+          const prevEnt = removedMap.get(eid);
+          if (prevEnt) {
+            ops.push({
+              kind: 'flatten',
+              from: pos,
+              to: pos + node.nodeSize,
+              text: resolveEntityLabel(prevEnt, node.attrs),
+            });
+          }
+        } else if (node.type.name === 'entityImage') {
+          const eid = String(node.attrs.entityId ?? '');
+          if (removedMap.has(eid)) {
+            ops.push({ kind: 'remove', from: pos, to: pos + node.nodeSize });
+          }
+        }
+      });
+      if (ops.length > 0) {
+        const tr = editor.state.tr;
+        for (let i = ops.length - 1; i >= 0; i--) {
+          const op = ops[i];
+          if (op.kind === 'flatten') {
+            tr.replaceWith(op.from, op.to, editor.state.schema.text(op.text));
+          } else {
+            tr.delete(op.from, op.to);
+          }
+        }
+        tr.setMeta('addToHistory', false);
+        editor.view.dispatch(tr);
+      }
+    }
+  }, [entities, editor]);
+
+  useEffect(() => {
+    const currentIds = new Set(footnotes.map((f) => f.id));
+    const removedIds = new Set<string>();
+    for (const prevId of knownFootnoteIdsRef.current) {
+      if (!currentIds.has(prevId)) {
+        removedIds.add(prevId);
+      }
+    }
+    knownFootnoteIdsRef.current = currentIds;
+
+    if (removedIds.size > 0 || currentIds.size > 0) {
+      setLocalFootnotes((prev) =>
+        prev.filter((f) => !removedIds.has(f.id) && !currentIds.has(f.id))
+      );
+    }
+
+    if (removedIds.size > 0 && editor && !editor.isDestroyed) {
+      const nodeRanges: Array<{ from: number; to: number }> = [];
+      const markOps: Array<{ from: number; to: number; mark: PMMark }> = [];
+      const anchorType = editor.state.schema.marks.footnoteAnchor;
+
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'footnoteRef' && removedIds.has(String(node.attrs.footnoteId ?? ''))) {
+          nodeRanges.push({ from: pos, to: pos + node.nodeSize });
+        } else if (node.isText && anchorType) {
+          for (const m of node.marks) {
+            if (m.type === anchorType && removedIds.has(String(m.attrs.footnoteId ?? ''))) {
+              markOps.push({ from: pos, to: pos + node.nodeSize, mark: m });
+            }
+          }
+        }
+      });
+
+      if (nodeRanges.length > 0 || markOps.length > 0) {
+        const tr = editor.state.tr;
+        for (const op of markOps) {
+          tr.removeMark(op.from, op.to, op.mark);
+        }
+        for (let i = nodeRanges.length - 1; i >= 0; i--) {
+          tr.delete(nodeRanges[i].from, nodeRanges[i].to);
+        }
+        tr.setMeta('addToHistory', false);
+        editor.view.dispatch(tr);
+      }
+    }
+  }, [footnotes, editor]);
+
+  const insertEntitySpec = useCallback(
+    (spec: EntityInsertSpec) => {
+      if (!editor) return;
+      if (spec.insertImage) {
+        editor
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'entityImage',
+            attrs: { entityId: spec.entityId, size: 'medium', showCaption: true },
+          })
+          .run();
+        setPickerMode(null);
+        return;
+      }
+      const ent = entityMapRef.current.get(spec.entityId);
+      const attrs = ent
+        ? buildEntityRefAttrs(ent, spec)
+        : {
+            entityId: spec.entityId,
+            label: '@entity',
+            field: spec.field || 'name',
+            ...(spec.variantId ? { variantId: spec.variantId } : {}),
+          };
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          {
+            type: 'entityRef',
+            attrs,
+          },
+          { type: 'text', text: ' ' },
+        ])
+        .run();
+      setPickerMode(null);
+    },
+    [editor]
+  );
+
+  useEffect(() => {
     if (!editor || !pendingInsertEntity || pendingInsertEntity.nonce === lastInsertedEntityNonce.current) return;
     lastInsertedEntityNonce.current = pendingInsertEntity.nonce;
-    const ent = entityMap.get(pendingInsertEntity.entityId);
-    editor
-      .chain()
-      .focus()
-      .insertContent([
-        {
-          type: 'entityRef',
-          attrs: {
-            entityId: pendingInsertEntity.entityId,
-            label: ent?.name ?? '@entity',
-            ...(pendingInsertEntity.variantId ? { variantId: pendingInsertEntity.variantId } : {}),
-          },
-        },
-        { type: 'text', text: ' ' },
-      ])
-      .run();
-  }, [editor, pendingInsertEntity, entityMap]);
+    insertEntitySpec(pendingInsertEntity);
+  }, [editor, pendingInsertEntity, insertEntitySpec]);
 
-  const insertEntity = (entity: Entity, variantId?: string) => {
-    if (!editor) return;
-    editor
-      .chain()
-      .focus()
-      .insertContent([
-        {
-          type: 'entityRef',
-          attrs: {
-            entityId: entity.id,
-            label: entity.name,
-            ...(variantId ? { variantId } : {}),
-          },
-        },
-        { type: 'text', text: ' ' },
-      ])
-      .run();
-    setPickerMode(null);
-  };
+  const acceptPronounHint = useCallback(
+    (hint: PronounAssistHint, candidate: PronounAssistCandidate) => {
+      if (!editor || editor.isDestroyed) return;
+      const entityType = editor.state.schema.nodes.entityRef;
+      if (!entityType) return;
+      const attrs = buildEntityRefAttrs(candidate.entity, {
+        entityId: candidate.entity.id,
+        field: 'pronoun',
+        pronounSlot: candidate.slot,
+        capitalize: hint.capitalize,
+      });
+      const node = entityType.create(attrs);
+      const tr = editor.state.tr.replaceWith(hint.wordFrom, hint.wordTo, node);
+      editor.view.dispatch(tr);
+      setPronounHint(null);
+    },
+    [editor]
+  );
+  acceptPronounHintRef.current = acceptPronounHint;
 
   const createAndInsertEntity = async () => {
-    const name = pickerQuery.trim();
+    const raw = pickerQuery.trim();
+    const name = raw.includes('.') ? raw.split('.')[0].trim() : raw;
     if (!name) return;
     const { entity } = await api.createEntity(projectId, { name, kind: newEntityKind });
     setLocalEntities((prev) => [...prev.filter((e) => e.id !== entity.id), entity]);
     broadcastLocalSync(projectId, 'entities');
-    insertEntity(entity);
+    insertEntitySpec({ entityId: entity.id, field: 'name' });
     await onEntityUpdated?.();
   };
 
   const insertBlock = (blk: ContentBlock) => {
-    if (!editor) return;
+    if (!editor || cycleBlockedIds.has(blk.id)) return;
     editor
       .chain()
       .focus()
@@ -558,15 +1326,137 @@ export function Editor({
     await onBlockUpdated?.();
   };
 
-  const filteredEntities = entities.filter((e) => {
-    if (entityKindFilter !== 'all' && e.kind !== entityKindFilter) return false;
-    return e.name.toLowerCase().includes(pickerQuery.trim().toLowerCase());
-  });
+  const convertSelectionToBlock = useCallback(
+    async (mode: 'single' | 'split') => {
+      if (!editor || convertingSelectionMode || !allowBlockInsertion) return;
+      const extracted = extractSelectionToTipTapDoc(editor, entityMapRef.current, blockMapRef.current);
+      if (!extracted) {
+        setSelectionBlockAction(null);
+        return;
+      }
+
+      const { from, to, $from, $to } = editor.state.selection;
+      const replaceFrom = $from.depth === 1 && $from.parentOffset === 0 ? $from.before(1) : from;
+      const replaceTo = $to.depth === 1 && $to.parentOffset === $to.parent.content.size ? $to.after(1) : to;
+      const usedTitles = Array.from(blockMapRef.current.values()).map((b) => b.title);
+
+      setConvertingSelectionMode(mode);
+      try {
+        if (mode === 'split' && extracted.unitCount >= 2) {
+          const createdBlocks: ContentBlock[] = [];
+          const replacementNodes: TipTapNode[] = [];
+          for (const item of extracted.splitItems) {
+            if (item.kind === 'passthrough') {
+              replacementNodes.push(item.node);
+              continue;
+            }
+            const title = summarizeUniqueBlockTitle(item.unit.plainText, usedTitles, {
+              headingText: item.unit.headingText,
+              maxWords: 3,
+            });
+            usedTitles.push(title);
+            const { block } = await api.createBlock(projectId, {
+              title,
+              doc: item.unit.doc,
+            });
+            createdBlocks.push(block);
+            replacementNodes.push({ type: 'blockRef', attrs: { blockId: block.id } });
+          }
+
+          setLocalBlocks((prev) => {
+            const createdIds = new Set(createdBlocks.map((b) => b.id));
+            return [...prev.filter((b) => !createdIds.has(b.id)), ...createdBlocks];
+          });
+          broadcastLocalSync(projectId, 'blocks');
+          editor
+            .chain()
+            .focus()
+            .insertContentAt({ from: replaceFrom, to: replaceTo }, replacementNodes)
+            .run();
+        } else {
+          const title = summarizeUniqueBlockTitle(extracted.plainText, usedTitles, {
+            headingText: extracted.headingText,
+            maxWords: 3,
+          });
+          const { block } = await api.createBlock(projectId, {
+            title,
+            doc: extracted.doc,
+          });
+          setLocalBlocks((prev) => [...prev.filter((b) => b.id !== block.id), block]);
+          broadcastLocalSync(projectId, 'blocks');
+          editor
+            .chain()
+            .focus()
+            .insertContentAt({ from: replaceFrom, to: replaceTo }, { type: 'blockRef', attrs: { blockId: block.id } })
+            .run();
+        }
+        setSelectionBlockAction(null);
+        await onBlockUpdated?.();
+      } finally {
+        setConvertingSelectionMode(null);
+      }
+    },
+    [editor, convertingSelectionMode, allowBlockInsertion, projectId, onBlockUpdated]
+  );
+
+  const allKnownEntities = useMemo(() => {
+    const merged = new Map<string, Entity>();
+    for (const e of entities) merged.set(e.id, e);
+    for (const e of localEntities) {
+      if (!merged.has(e.id)) merged.set(e.id, e);
+    }
+    return Array.from(merged.values());
+  }, [entities, localEntities]);
+  const recentEntityIds = useMemo(
+    () => (editor && pickerMode === 'entity' ? collectRecentEntityIds(editor, entityMap) : []),
+    [editor, pickerMode, entityMap]
+  );
   const filteredBlocks = blocks.filter((b) => {
     const q = pickerQuery.trim().toLowerCase();
     if (!q) return true;
     return b.title.toLowerCase().includes(q) || (b.folder ?? '').toLowerCase().includes(q);
   });
+
+  const createFootnoteAtSelection = useCallback(async () => {
+    if (!editor || convertingSelectionMode || !allowBlockInsertion) return;
+    const { empty, from, to } = editor.state.selection;
+    let anchorText = '';
+    if (!empty) {
+      const extracted = extractSelectionToTipTapDoc(editor, entityMapRef.current, blockMapRef.current);
+      anchorText = extracted?.plainText || editor.state.doc.textBetween(from, to, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    setConvertingSelectionMode('footnote');
+    try {
+      const { footnote } = await api.createFootnote(projectId, { anchorText });
+      setLocalFootnotes((prev) => [...prev.filter((f) => f.id !== footnote.id), footnote]);
+      broadcastLocalSync(projectId, 'footnotes');
+      setAutoEditFootnoteId(footnote.id);
+
+      if (!empty) {
+        editor
+          .chain()
+          .focus()
+          .setTextSelection({ from, to })
+          .setMark('footnoteAnchor', { footnoteId: footnote.id })
+          .insertContentAt(to, { type: 'footnoteRef', attrs: { footnoteId: footnote.id } })
+          .run();
+      } else {
+        editor
+          .chain()
+          .focus()
+          .insertContent({ type: 'footnoteRef', attrs: { footnoteId: footnote.id } })
+          .run();
+      }
+      setSelectionBlockAction(null);
+      await onFootnoteUpdated?.();
+    } finally {
+      setConvertingSelectionMode(null);
+    }
+  }, [editor, convertingSelectionMode, allowBlockInsertion, projectId, onFootnoteUpdated]);
+
+  const createFootnoteAtSelectionRef = useRef<() => Promise<void>>(async () => {});
+  createFootnoteAtSelectionRef.current = createFootnoteAtSelection;
 
   const handleConsumeAutoEditBlock = useCallback((id: string) => {
     setAutoEditBlockId((prev) => (prev === id ? null : prev));
@@ -574,6 +1464,10 @@ export function Editor({
 
   const handleConsumeAutoEditEntity = useCallback((id: string) => {
     setAutoEditEntityId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const handleConsumeAutoEditFootnote = useCallback((id: string) => {
+    setAutoEditFootnoteId((prev) => (prev === id ? null : prev));
   }, []);
 
   if (!editor) return null;
@@ -584,6 +1478,8 @@ export function Editor({
         projectId,
         entities: entityMap,
         blocks: blockMap,
+        footnotes: footnoteMap,
+        footnoteNumbers: effectiveFootnoteNumbers,
         seamlessEntities,
         blockDisplayMode,
         blockUsage,
@@ -592,8 +1488,10 @@ export function Editor({
         orderedDocIds,
         autoEditBlockId,
         autoEditEntityId,
+        autoEditFootnoteId,
         onConsumeAutoEditBlock: handleConsumeAutoEditBlock,
         onConsumeAutoEditEntity: handleConsumeAutoEditEntity,
+        onConsumeAutoEditFootnote: handleConsumeAutoEditFootnote,
         onOpenEntityWindow: (entId) =>
           openDedicatedWindow(
             `/project/${projectId}/entities${entId ? `?entityId=${encodeURIComponent(entId)}` : ''}`,
@@ -608,9 +1506,23 @@ export function Editor({
             1020,
             740
           ),
+        onOpenFootnoteWindow: (fnId) =>
+          openDedicatedWindow(
+            `/project/${projectId}/footnotes?footnoteId=${encodeURIComponent(fnId)}`,
+            `trithemius-footnotes-${projectId}`,
+            980,
+            720
+          ),
         onNavigateToDoc,
         onBlockUpdated,
         onEntityUpdated,
+        onFootnoteUpdated,
+        onDeleteFootnote: async (fnId) => {
+          await api.deleteFootnote(projectId, fnId);
+          setLocalFootnotes((prev) => prev.filter((f) => f.id !== fnId));
+          broadcastLocalSync(projectId, 'footnotes');
+          await onFootnoteUpdated?.();
+        },
       }}
     >
       <EditorToolbar
@@ -629,9 +1541,41 @@ export function Editor({
           setPickerQuery('');
           setPickerMode('block');
         }}
+        onCreateFootnote={allowBlockInsertion ? () => void createFootnoteAtSelection() : undefined}
+        openLinkPopoverNonce={linkPopoverNonce}
       />
 
       <EditorContent editor={editor} />
+
+      {blockDropIndicator && (
+        <div
+          className="block-drop-indicator"
+          style={{
+            left: blockDropIndicator.left,
+            top: blockDropIndicator.top,
+            width: blockDropIndicator.width,
+          }}
+        />
+      )}
+
+      {pronounHint && !slashMenu && !pickerMode && (
+        <PronounAssistPill
+          hint={pronounHint}
+          onAccept={(cand) => acceptPronounHint(pronounHint, cand)}
+          onDismiss={() => setPronounHint(null)}
+        />
+      )}
+
+      {selectionBlockAction && !slashMenu && !pickerMode && (
+        <SelectionBlockPill
+          action={selectionBlockAction}
+          busyMode={convertingSelectionMode}
+          onConvertSingle={() => void convertSelectionToBlock('single')}
+          onConvertSplit={() => void convertSelectionToBlock('split')}
+          onCreateFootnote={() => void createFootnoteAtSelection()}
+          onDismiss={() => setSelectionBlockAction(null)}
+        />
+      )}
 
       {slashMenu && (
         <SlashCommandMenu
@@ -640,19 +1584,25 @@ export function Editor({
           selectedIndex={slashIndex}
           onHoverIndex={setSlashIndex}
           onSelect={(cmd) => void executeSlashCommand(cmd)}
+          blockOptions={slashBlockOptions}
+          blockUsage={blockUsage}
+          docId={docId}
+          onSelectBlock={(opt) => void executeSlashBlockOption(opt)}
         />
       )}
 
       {pickerMode === 'entity' && (
         <EntityPickerModal
+          projectId={projectId}
           query={pickerQuery}
           onChangeQuery={setPickerQuery}
           entityKindFilter={entityKindFilter}
           onChangeKindFilter={setEntityKindFilter}
           newEntityKind={newEntityKind}
           onChangeNewEntityKind={setNewEntityKind}
-          entities={filteredEntities}
-          onInsert={insertEntity}
+          entities={allKnownEntities}
+          recentEntityIds={recentEntityIds}
+          onInsert={insertEntitySpec}
           onCreateAndInsert={createAndInsertEntity}
           onClose={() => setPickerMode(null)}
         />
@@ -665,6 +1615,7 @@ export function Editor({
           newBlockFolder={newBlockFolder}
           onChangeNewBlockFolder={setNewBlockFolder}
           blocks={filteredBlocks}
+          disabledBlockIds={cycleBlockedIds}
           blockUsage={blockUsage}
           docId={docId}
           onInsert={insertBlock}

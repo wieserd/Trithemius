@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Blocks,
   FilePlus2,
   FileText,
   FileX2,
   FolderPlus,
+  GitMerge,
   Plus,
+  Scissors,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -352,6 +355,9 @@ export function NodeContextMenu({
   node,
   zone,
   onAddAfter,
+  onConvertToBlock,
+  onSplitAtCursor,
+  onMergeWithNext,
   onMoveToZone,
   onDelete,
   onClose,
@@ -360,11 +366,14 @@ export function NodeContextMenu({
   node: BinderNode;
   zone: BookZone;
   onAddAfter: () => void;
+  onConvertToBlock?: () => void;
+  onSplitAtCursor?: () => void;
+  onMergeWithNext?: () => void;
   onMoveToZone?: (targetZone: BookZone) => void;
   onDelete?: () => void;
   onClose: () => void;
 }) {
-  const { ref, pos } = useClampedPosition(anchorRect, 200, 175);
+  const { ref, pos } = useClampedPosition(anchorRect, 210, 210);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -402,6 +411,51 @@ export function NodeContextMenu({
           <Plus size={13} /> Add After “{node.title}”…
         </span>
       </button>
+
+      {onConvertToBlock && (
+        <button
+          type="button"
+          className="floating-ctx-item"
+          onClick={() => {
+            onClose();
+            onConvertToBlock();
+          }}
+        >
+          <span className="floating-ctx-left">
+            <Blocks size={13} /> Convert to Block…
+          </span>
+        </button>
+      )}
+
+      {onSplitAtCursor && (
+        <button
+          type="button"
+          className="floating-ctx-item"
+          onClick={() => {
+            onClose();
+            onSplitAtCursor();
+          }}
+        >
+          <span className="floating-ctx-left">
+            <Scissors size={13} /> Split Section at Cursor
+          </span>
+        </button>
+      )}
+
+      {onMergeWithNext && (
+        <button
+          type="button"
+          className="floating-ctx-item"
+          onClick={() => {
+            onClose();
+            onMergeWithNext();
+          }}
+        >
+          <span className="floating-ctx-left">
+            <GitMerge size={13} /> Merge with Next Section
+          </span>
+        </button>
+      )}
 
       {onMoveToZone && (
         <>

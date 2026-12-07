@@ -3,13 +3,14 @@ import {
   ContentBlock,
   DocumentData,
   Entity,
+  Footnote,
   PageStartRule,
   ProjectMeta,
   SpecialPageKind,
   TemplateDetail,
 } from '../types.js';
 import { buildResolveContext } from '../storage/projectStore.js';
-import { tipTapToHtml } from '../convert/tiptapHtml.js';
+import { flushFootnotesHtml, tipTapToHtml } from '../convert/tiptapHtml.js';
 import {
   findSpecialNodeInZones,
   hasExplicitFrontMatter,
@@ -79,9 +80,17 @@ export function serializeProjectToPrintHtml(
   entities: Entity[],
   blocks: ContentBlock[],
   template: TemplateDetail,
-  options: HtmlPrintOptions = {}
+  options: HtmlPrintOptions = {},
+  footnotes: Footnote[] = []
 ): string {
-  const ctx = buildResolveContext(entities, blocks);
+  const fnMode = project.settings.footnoteNumbering === 'per-chapter' ? 'per-chapter' : 'continuous';
+  const ctx = buildResolveContext(entities, blocks, footnotes);
+  ctx.footnoteCollector = {
+    mode: fnMode,
+    epubMode: false,
+    counter: 0,
+    chapterEntries: [],
+  };
   const design = normalizeBookDesign(template.design);
   const pagination = resolveBookPagination(project, template);
   const bookTitle = resolveBookTitle(project);
@@ -105,6 +114,8 @@ export function serializeProjectToPrintHtml(
 
   const closeChapterSection = () => {
     if (inChapterSection) {
+      const chFootnotes = ctx.footnoteCollector ? flushFootnotesHtml(ctx.footnoteCollector) : '';
+      if (chFootnotes) bodyChunks.push(chFootnotes);
       bodyChunks.push('</section>');
       inChapterSection = false;
     }
@@ -151,6 +162,9 @@ export function serializeProjectToPrintHtml(
         }
         case 'chapter': {
           closeChapterSection();
+          if (ctx.footnoteCollector && fnMode === 'per-chapter') {
+            ctx.footnoteCollector.counter = 0;
+          }
           chapterNum++;
           const startCls = pageStartClass(explicitStart, pagination.chapterStartOn);
           tocEntries.push({ id: secId, title: node.title || `Chapter ${chapterNum}`, level: 1 });
@@ -228,6 +242,8 @@ export function serializeProjectToPrintHtml(
 
   walk(project.binder, 0);
   closeChapterSection();
+  const trailingFootnotes = ctx.footnoteCollector ? flushFootnotesHtml(ctx.footnoteCollector) : '';
+  if (trailingFootnotes) bodyChunks.push(trailingFootnotes);
 
   const tocHtml =
     wantsToc && tocEntries.length > 0

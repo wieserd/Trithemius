@@ -7,8 +7,10 @@ import {
   EntityAttribute,
   EntityKind,
   EntityMilestone,
+  EntityPronouns,
   EntityRelationship,
   EntityVariant,
+  UsageLocation,
 } from '../types';
 import { broadcastLocalSync, useProjectSync } from '../hooks/useProjectSync';
 import { ProjectTopBar } from '../components/ProjectTopBar';
@@ -43,6 +45,7 @@ export function EntitiesPage() {
   const [editNotes, setEditNotes] = useState('');
   const [editAliasesText, setEditAliasesText] = useState('');
   const [editVariants, setEditVariants] = useState<EntityVariant[]>([]);
+  const [editPronouns, setEditPronouns] = useState<EntityPronouns | undefined>(undefined);
   const [editAttributes, setEditAttributes] = useState<EntityAttribute[]>([]);
   const [editRelationships, setEditRelationships] = useState<EntityRelationship[]>([]);
   const [editMilestones, setEditMilestones] = useState<EntityMilestone[]>([]);
@@ -51,6 +54,10 @@ export function EntitiesPage() {
 
   const [mentionsInitialEntityId, setMentionsInitialEntityId] = useState('');
   const [banner, setBanner] = useState<string | null>(null);
+  const [pronounReview, setPronounReview] = useState<{
+    entityName: string;
+    locations: UsageLocation[];
+  } | null>(null);
 
   const docOptions = useMemo(() => (project ? flattenDocOptions(project.binder) : []), [project]);
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
@@ -65,12 +72,14 @@ export function EntitiesPage() {
     setEditNotes(e.notes);
     setEditAliasesText((e.aliases ?? []).join(', '));
     setEditVariants((e.variants ?? []).map((v) => ({ ...v })));
+    setEditPronouns(e.pronouns ? { ...e.pronouns } : undefined);
     setEditAttributes((e.attributes ?? []).map((a) => ({ ...a })));
     setEditRelationships((e.relationships ?? []).map((r) => ({ ...r })));
     setEditMilestones((e.milestones ?? []).map((m) => ({ ...m })));
     setEditIncludeCastList(Boolean(e.includeInCastList));
     setEditIncludeIndex(Boolean(e.includeInIndex));
     setBanner(null);
+    setPronounReview(null);
   }, []);
 
   useEffect(() => {
@@ -135,6 +144,10 @@ export function EntitiesPage() {
 
   const handleSave = useCallback(async () => {
     if (!project || !selected) return;
+    const prevPronounsKey = JSON.stringify(selected.pronouns ?? null);
+    const nextPronounsKey = JSON.stringify(editKind === 'character' ? editPronouns ?? null : null);
+    const pronounsChanged = prevPronounsKey !== nextPronounsKey;
+
     const aliases = editAliasesText
       .split(',')
       .map((s) => s.trim())
@@ -148,16 +161,25 @@ export function EntitiesPage() {
       notes: editNotes,
       aliases,
       variants: editVariants.filter((v) => v.value.trim()),
+      pronouns: editKind === 'character' ? editPronouns ?? null : null,
       attributes: editAttributes.filter((a) => a.key.trim() || a.value.trim()),
       relationships: editRelationships.filter((r) => r.targetEntityId && r.label.trim()),
       milestones: editMilestones.filter((m) => m.docId && m.summary.trim()),
       includeInCastList: editIncludeCastList,
       includeInIndex: editIncludeIndex,
-    });
+    } as Partial<Entity>);
     const usage = entityUsage[selected.id];
     setBanner(
       `Saved "${updated.entity.name}" — synced across ${usage?.count ?? 0} reference(s) in ${usage?.docIds.length ?? 0} document(s).`
     );
+    if (pronounsChanged && (usage?.locations?.length ?? 0) > 0) {
+      setPronounReview({
+        entityName: updated.entity.name,
+        locations: usage!.locations,
+      });
+    } else {
+      setPronounReview(null);
+    }
     setSelected(updated.entity);
     broadcastLocalSync(project.id, 'entities');
     await refreshAll();
@@ -172,6 +194,7 @@ export function EntitiesPage() {
     editNotes,
     editAliasesText,
     editVariants,
+    editPronouns,
     editAttributes,
     editRelationships,
     editMilestones,
@@ -397,70 +420,138 @@ export function EntitiesPage() {
 
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
                 {selected ? (
-                  <EntityDetailForm
-                    selected={selected}
-                    entities={entities}
-                    entityUsage={entityUsage}
-                    portraitSrc={portraitSrc}
-                    banner={banner}
-                    docOptions={docOptions}
-                    incomingRelationships={incomingRelationships}
-                    editName={editName}
-                    setEditName={setEditName}
-                    editKind={editKind}
-                    setEditKind={setEditKind}
-                    editFolder={editFolder}
-                    setEditFolder={setEditFolder}
-                    editColor={editColor}
-                    setEditColor={setEditColor}
-                    editShortDesc={editShortDesc}
-                    setEditShortDesc={setEditShortDesc}
-                    editNotes={editNotes}
-                    setEditNotes={setEditNotes}
-                    editAliasesText={editAliasesText}
-                    setEditAliasesText={setEditAliasesText}
-                    editVariants={editVariants}
-                    setEditVariants={setEditVariants}
-                    editAttributes={editAttributes}
-                    setEditAttributes={setEditAttributes}
-                    editRelationships={editRelationships}
-                    setEditRelationships={setEditRelationships}
-                    editMilestones={editMilestones}
-                    setEditMilestones={setEditMilestones}
-                    editIncludeCastList={editIncludeCastList}
-                    setEditIncludeCastList={setEditIncludeCastList}
-                    editIncludeIndex={editIncludeIndex}
-                    setEditIncludeIndex={setEditIncludeIndex}
-                    onSave={handleSave}
-                    onDelete={async () => {
-                      const count = entityUsage[selected.id]?.count ?? 0;
-                      const note = count > 0 ? ` It is referenced ${count}× in the manuscript.` : '';
-                      if (!confirm(`Are you sure you want to delete entity "${selected.name}"?${note}`)) return;
-                      await api.deleteEntity(project.id, selected.id);
-                      setSelected(null);
-                      setSearchParams({}, { replace: true });
-                      broadcastLocalSync(project.id, 'entities');
-                      await refreshAll();
-                    }}
-                    onUploadPortrait={async (file) => {
-                      const res = await api.uploadEntityPortrait(project.id, selected.id, file);
-                      setSelected(res.entity);
-                      broadcastLocalSync(project.id, 'entities');
-                      await refreshAll();
-                    }}
-                    onDeletePortrait={async () => {
-                      const res = await api.deleteEntityPortrait(project.id, selected.id);
-                      setSelected(res.entity);
-                      broadcastLocalSync(project.id, 'entities');
-                      await refreshAll();
-                    }}
-                    onSelectEntity={selectEntity}
-                    onScanMentions={(id) => {
-                      setMentionsInitialEntityId(id);
-                      setActiveTab('mentions');
-                    }}
-                    onJumpToDoc={handleJumpToDoc}
-                  />
+                  <>
+                    {pronounReview && (
+                      <div
+                        className="card"
+                        style={{
+                          padding: '10px 14px',
+                          background: 'var(--accent-soft)',
+                          borderColor: 'var(--accent)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <strong style={{ fontSize: 13 }}>
+                            Pronouns updated for {pronounReview.entityName} — review {pronounReview.locations.length} section(s) for verb/grammar agreement
+                          </strong>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setPronounReview(null)}
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {pronounReview.locations.slice(0, 6).map((loc) => (
+                            <div
+                              key={loc.docId}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 10,
+                                fontSize: 12.5,
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <strong>{loc.path}</strong> ({loc.count}×)
+                                {loc.snippets && loc.snippets.length > 0 && (
+                                  <div style={{ color: 'var(--ink-muted)', fontSize: 12 }}>
+                                    “{loc.snippets[0]}”
+                                  </div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => handleJumpToDoc(loc.docId)}
+                              >
+                                Review
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <EntityDetailForm
+                      selected={selected}
+                      entities={entities}
+                      entityUsage={entityUsage}
+                      portraitSrc={portraitSrc}
+                      banner={banner}
+                      docOptions={docOptions}
+                      incomingRelationships={incomingRelationships}
+                      editName={editName}
+                      setEditName={setEditName}
+                      editKind={editKind}
+                      setEditKind={setEditKind}
+                      editFolder={editFolder}
+                      setEditFolder={setEditFolder}
+                      editColor={editColor}
+                      setEditColor={setEditColor}
+                      editShortDesc={editShortDesc}
+                      setEditShortDesc={setEditShortDesc}
+                      editNotes={editNotes}
+                      setEditNotes={setEditNotes}
+                      editAliasesText={editAliasesText}
+                      setEditAliasesText={setEditAliasesText}
+                      editVariants={editVariants}
+                      setEditVariants={setEditVariants}
+                      editPronouns={editPronouns}
+                      setEditPronouns={setEditPronouns}
+                      editAttributes={editAttributes}
+                      setEditAttributes={setEditAttributes}
+                      editRelationships={editRelationships}
+                      setEditRelationships={setEditRelationships}
+                      editMilestones={editMilestones}
+                      setEditMilestones={setEditMilestones}
+                      editIncludeCastList={editIncludeCastList}
+                      setEditIncludeCastList={setEditIncludeCastList}
+                      editIncludeIndex={editIncludeIndex}
+                      setEditIncludeIndex={setEditIncludeIndex}
+                      onSave={handleSave}
+                      onDelete={async () => {
+                        const count = entityUsage[selected.id]?.count ?? 0;
+                        const note =
+                          count > 0
+                            ? ` Its ${count} inline reference(s) will be converted to plain text and any portrait figure blocks removed.`
+                            : '';
+                        if (!confirm(`Are you sure you want to delete entity "${selected.name}"?${note}`)) return;
+                        const res = await api.deleteEntity(project.id, selected.id);
+                        setSelected(null);
+                        setPronounReview(null);
+                        setSearchParams({}, { replace: true });
+                        broadcastLocalSync(project.id, 'entities');
+                        if ((res.updatedDocIds?.length ?? 0) > 0) {
+                          broadcastLocalSync(project.id, 'doc');
+                          broadcastLocalSync(project.id, 'project');
+                        }
+                        await refreshAll();
+                      }}
+                      onUploadPortrait={async (file) => {
+                        const res = await api.uploadEntityPortrait(project.id, selected.id, file);
+                        setSelected(res.entity);
+                        broadcastLocalSync(project.id, 'entities');
+                        await refreshAll();
+                      }}
+                      onDeletePortrait={async () => {
+                        const res = await api.deleteEntityPortrait(project.id, selected.id);
+                        setSelected(res.entity);
+                        broadcastLocalSync(project.id, 'entities');
+                        await refreshAll();
+                      }}
+                      onSelectEntity={selectEntity}
+                      onScanMentions={(id) => {
+                        setMentionsInitialEntityId(id);
+                        setActiveTab('mentions');
+                      }}
+                      onJumpToDoc={handleJumpToDoc}
+                    />
+                  </>
                 ) : (
                   <div style={{ color: 'var(--ink-muted)', fontSize: 14 }}>
                     Select an entity on the left (or create one) to manage variants, traits, relationships, milestones, and live manuscript references.

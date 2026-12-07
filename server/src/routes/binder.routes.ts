@@ -16,12 +16,16 @@ import {
   FrontMatterPresetId,
   loadAllDocs,
   loadDoc,
+  findInProject,
+  mergeBinderDocs,
   moveNodeToTrash,
   replaceBinder,
   replaceBookZones,
+  replaceInProject,
   restoreNodeFromTrash,
   saveDoc,
   searchProject,
+  splitBinderDoc,
   updateBinderNode,
 } from '../storage/projectStore.js';
 import { BookZone, ContinuationSeparator, PageStartRule, SectionRole, SpecialPageKind } from '../types.js';
@@ -131,16 +135,64 @@ export function registerBinderRoutes(app: Express): void {
   );
 
   app.post(
+    '/api/projects/:id/nodes/:nodeId/split',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const nodeId = param(req, 'nodeId');
+      const { beforeDoc, afterDoc, newTitle } = req.body ?? {};
+      const result = await splitBinderDoc(id, nodeId, {
+        beforeDoc,
+        afterDoc,
+        newTitle: typeof newTitle === 'string' ? newTitle : undefined,
+      });
+      broadcastProjectEvent(id, 'project');
+      broadcastProjectEvent(id, 'doc', nodeId);
+      broadcastProjectEvent(id, 'doc', result.newNode.id);
+      res.status(201).json(result);
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/nodes/:nodeId/merge',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const nodeId = param(req, 'nodeId');
+      const { targetDocId } = req.body ?? {};
+      if (typeof targetDocId !== 'string' || !targetDocId) {
+        res.status(400).json({ error: 'targetDocId is required' });
+        return;
+      }
+      const result = await mergeBinderDocs(id, nodeId, targetDocId);
+      broadcastProjectEvent(id, 'project');
+      broadcastProjectEvent(id, 'doc', nodeId);
+      res.json(result);
+    })
+  );
+
+  app.post(
     '/api/projects/:id/nodes/:nodeId/convert-to-block',
     asyncHandler(async (req, res) => {
       const id = param(req, 'id');
-      const { folder, replaceInPreviousDoc } = req.body ?? {};
+      const { folder, placement, hierarchyMode, includeChildHeadings, replaceInPreviousDoc } = req.body ?? {};
+      const validPlacement =
+        placement === 'replace-in-place' || placement === 'fold-previous' || placement === 'copy-only'
+          ? placement
+          : undefined;
+      const validHierarchy =
+        hierarchyMode === 'nested' || hierarchyMode === 'merge' || hierarchyMode === 'parent-only'
+          ? hierarchyMode
+          : undefined;
       const result = await convertBinderNodeToBlock(id, param(req, 'nodeId'), {
         folder: typeof folder === 'string' ? folder : undefined,
-        replaceInPreviousDoc: typeof replaceInPreviousDoc === 'boolean' ? replaceInPreviousDoc : true,
+        placement: validPlacement,
+        hierarchyMode: validHierarchy,
+        includeChildHeadings: typeof includeChildHeadings === 'boolean' ? includeChildHeadings : undefined,
+        replaceInPreviousDoc: typeof replaceInPreviousDoc === 'boolean' ? replaceInPreviousDoc : undefined,
       });
       broadcastProjectEvent(id, 'blocks', result.block.id);
-      broadcastProjectEvent(id, 'project');
+      if (result.placement !== 'copy-only') {
+        broadcastProjectEvent(id, 'project');
+      }
       if (result.insertedIntoDocId) {
         broadcastProjectEvent(id, 'doc', result.insertedIntoDocId);
       }
@@ -225,12 +277,25 @@ export function registerBinderRoutes(app: Express): void {
       const id = param(req, 'id');
       const docId = param(req, 'docId');
       const existing = await loadDoc(id, docId);
-      const { doc, synopsis, notes } = req.body ?? {};
+      const { doc, synopsis, notes, status, wordTarget } = req.body ?? {};
+      const validStatuses = new Set(['outline', 'draft', 'revised', 'final']);
+      const nextStatus =
+        typeof status === 'string' && validStatuses.has(status)
+          ? (status as 'outline' | 'draft' | 'revised' | 'final')
+          : existing.status;
+      let nextWordTarget = existing.wordTarget;
+      if (wordTarget === null || wordTarget === 0 || wordTarget === '') {
+        nextWordTarget = undefined;
+      } else if (typeof wordTarget === 'number' && Number.isFinite(wordTarget) && wordTarget > 0) {
+        nextWordTarget = Math.round(wordTarget);
+      }
       const saved = await saveDoc(id, {
         id: docId,
         doc: doc ?? existing.doc,
         synopsis: typeof synopsis === 'string' ? synopsis : existing.synopsis,
         notes: typeof notes === 'string' ? notes : existing.notes,
+        ...(nextStatus ? { status: nextStatus } : {}),
+        ...(nextWordTarget ? { wordTarget: nextWordTarget } : {}),
         updatedAt: new Date().toISOString(),
       });
       await runAddonHook(id, 'onDocumentSave', docId);
@@ -245,6 +310,50 @@ export function registerBinderRoutes(app: Express): void {
       const q = String(req.query.q ?? '');
       const results = await searchProject(param(req, 'id'), q);
       res.json({ results });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/find',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const { query, matchCase, wholeWord, regex, docId, includeBlocks } = req.body ?? {};
+      const result = await findInProject(id, {
+        query: String(query ?? ''),
+        matchCase: Boolean(matchCase),
+        wholeWord: Boolean(wholeWord),
+        regex: Boolean(regex),
+        docId: typeof docId === 'string' && docId ? docId : undefined,
+        includeBlocks: Boolean(includeBlocks),
+      });
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/replace',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const { query, replacement, matchCase, wholeWord, regex, docId, blockId, matchIndex, includeBlocks } =
+        req.body ?? {};
+      const result = await replaceInProject(id, {
+        query: String(query ?? ''),
+        replacement: String(replacement ?? ''),
+        matchCase: Boolean(matchCase),
+        wholeWord: Boolean(wholeWord),
+        regex: Boolean(regex),
+        docId: typeof docId === 'string' && docId ? docId : undefined,
+        blockId: typeof blockId === 'string' && blockId ? blockId : undefined,
+        matchIndex: typeof matchIndex === 'number' ? matchIndex : undefined,
+        includeBlocks: Boolean(includeBlocks),
+      });
+      if (result.affectedDocIds.length > 0) {
+        broadcastProjectEvent(id, 'doc');
+      }
+      if (result.affectedBlockIds.length > 0) {
+        broadcastProjectEvent(id, 'blocks');
+      }
+      res.json(result);
     })
   );
 }

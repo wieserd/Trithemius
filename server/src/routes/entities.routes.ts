@@ -53,9 +53,16 @@ export function registerEntityRoutes(app: Express): void {
     asyncHandler(async (req, res) => {
       const id = param(req, 'id');
       const entityId = param(req, 'entityId');
-      await deleteEntity(id, entityId);
+      const result = await deleteEntity(id, entityId);
       broadcastProjectEvent(id, 'entities', entityId);
-      res.json({ ok: true });
+      if (result.updatedDocIds.length > 0) {
+        broadcastProjectEvent(id, 'doc');
+        broadcastProjectEvent(id, 'project');
+      }
+      if (result.updatedBlockIds.length > 0) {
+        broadcastProjectEvent(id, 'blocks');
+      }
+      res.json({ ok: true, ...result });
     })
   );
 
@@ -107,7 +114,14 @@ export function registerEntityRoutes(app: Express): void {
       const id = param(req, 'id');
       const entityId = typeof req.body?.entityId === 'string' && req.body.entityId ? req.body.entityId : undefined;
       const caseSensitive = typeof req.body?.caseSensitive === 'boolean' ? req.body.caseSensitive : true;
-      const result = await scanUnlinkedEntityMentions(id, { entityId, caseSensitive });
+      const includePronouns = typeof req.body?.includePronouns === 'boolean' ? req.body.includePronouns : false;
+      const includeAttributes = typeof req.body?.includeAttributes === 'boolean' ? req.body.includeAttributes : false;
+      const result = await scanUnlinkedEntityMentions(id, {
+        entityId,
+        caseSensitive,
+        includePronouns,
+        includeAttributes,
+      });
       res.json(result);
     })
   );
@@ -119,7 +133,15 @@ export function registerEntityRoutes(app: Express): void {
       const entityId = typeof req.body?.entityId === 'string' && req.body.entityId ? req.body.entityId : undefined;
       const docIds = Array.isArray(req.body?.docIds) ? req.body.docIds.map(String) : undefined;
       const caseSensitive = typeof req.body?.caseSensitive === 'boolean' ? req.body.caseSensitive : true;
-      const result = await linkUnlinkedEntityMentions(id, { entityId, docIds, caseSensitive });
+      const includePronouns = typeof req.body?.includePronouns === 'boolean' ? req.body.includePronouns : false;
+      const includeAttributes = typeof req.body?.includeAttributes === 'boolean' ? req.body.includeAttributes : false;
+      const result = await linkUnlinkedEntityMentions(id, {
+        entityId,
+        docIds,
+        caseSensitive,
+        includePronouns,
+        includeAttributes,
+      });
       for (const dId of result.updatedDocIds) {
         broadcastProjectEvent(id, 'doc', dId);
       }

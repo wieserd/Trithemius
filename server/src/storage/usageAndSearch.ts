@@ -1,4 +1,4 @@
-import { BinderNode, ContentBlock, Entity, UsageStat } from '../types.js';
+import { BinderNode, ContentBlock, Entity, Footnote, IndirectUsageLocation, UsageStat } from '../types.js';
 import {
   collectRefsInDoc,
   extractEntitySnippets,
@@ -11,10 +11,15 @@ import { loadAllDocs } from './docStore.js';
 import { loadEntities } from './entityStore.js';
 import { loadProject } from './projectMetaStore.js';
 
-export function buildResolveContext(entities: Entity[], blocks: ContentBlock[]): ResolveContext {
+export function buildResolveContext(
+  entities: Entity[],
+  blocks: ContentBlock[],
+  footnotes: Footnote[] = []
+): ResolveContext {
   return {
     entities: new Map(entities.map((e) => [e.id, e])),
     blocks: new Map(blocks.map((b) => [b.id, b])),
+    footnotes: new Map(footnotes.map((f) => [f.id, f])),
   };
 }
 
@@ -97,7 +102,88 @@ export async function computeUsageStats(projectId: string): Promise<{
     const { entityIds, blockIds } = collectRefsInDoc(blk.doc);
     const owner = { docId: blk.id, title: blk.title, path: blk.title, isDoc: false };
     for (const eid of entityIds) recordRef(entityUsage, eid, owner);
-    for (const bid of blockIds) recordRef(blockUsage, bid, owner);
+    for (const bid of blockIds) {
+      recordRef(blockUsage, bid, owner);
+      const childStat = ensureStat(blockUsage, bid);
+      if (!childStat.parentBlocks) childStat.parentBlocks = [];
+      const existingParent = childStat.parentBlocks.find((p) => p.blockId === blk.id);
+      if (existingParent) {
+        existingParent.count++;
+      } else {
+        childStat.parentBlocks.push({ blockId: blk.id, title: blk.title, count: 1 });
+      }
+    }
+  }
+
+  for (const [bid, stat] of Object.entries(blockUsage)) {
+    const parents = stat.parentBlocks;
+    if (!parents || parents.length === 0) continue;
+
+    const queue: Array<{
+      ancestorId: string;
+      chain: string[];
+      viaBlockId: string;
+      multiplier: number;
+      pathIds: Set<string>;
+    }> = [];
+
+    for (const p of parents) {
+      if (p.blockId !== bid) {
+        queue.push({
+          ancestorId: p.blockId,
+          chain: [p.title],
+          viaBlockId: p.blockId,
+          multiplier: p.count,
+          pathIds: new Set([bid, p.blockId]),
+        });
+      }
+    }
+
+    const indirectMap = new Map<string, IndirectUsageLocation>();
+    let steps = 0;
+    while (queue.length > 0 && steps < 500) {
+      steps++;
+      const curr = queue.shift()!;
+      const ancestorStat = blockUsage[curr.ancestorId];
+      if (!ancestorStat) continue;
+
+      const viaLabel = curr.chain.join(' › ');
+      for (const loc of ancestorStat.locations) {
+        const key = `${loc.docId}::${viaLabel}`;
+        const existing = indirectMap.get(key);
+        const addedCount = loc.count * curr.multiplier;
+        if (existing) {
+          existing.count += addedCount;
+        } else {
+          indirectMap.set(key, {
+            docId: loc.docId,
+            title: loc.title,
+            path: loc.path,
+            viaBlockId: curr.viaBlockId,
+            viaBlockTitle: viaLabel,
+            count: addedCount,
+          });
+        }
+      }
+
+      for (const gp of ancestorStat.parentBlocks ?? []) {
+        if (!curr.pathIds.has(gp.blockId)) {
+          const nextPath = new Set(curr.pathIds);
+          nextPath.add(gp.blockId);
+          queue.push({
+            ancestorId: gp.blockId,
+            chain: [gp.title, ...curr.chain],
+            viaBlockId: curr.viaBlockId,
+            multiplier: curr.multiplier * gp.count,
+            pathIds: nextPath,
+          });
+        }
+      }
+    }
+
+    if (indirectMap.size > 0) {
+      stat.indirectLocations = Array.from(indirectMap.values());
+    }
   }
 
   return { entityUsage, blockUsage };

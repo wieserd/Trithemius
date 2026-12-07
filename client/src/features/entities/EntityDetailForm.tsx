@@ -1,13 +1,18 @@
+import { useRef, useState } from 'react';
 import { Camera, Check, ExternalLink, Link2, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   Entity,
   EntityAttribute,
   EntityKind,
   EntityMilestone,
+  EntityPronouns,
   EntityRelationship,
   EntityVariant,
+  PronounPresetId,
+  PronounSlot,
   UsageStat,
 } from '../../types';
+import { PRONOUN_PRESETS, PRONOUN_SLOT_LABELS } from '../../utils/entityHelpers';
 import { ATTRIBUTE_PRESETS } from './entityConstants';
 
 interface EntityDetailFormProps {
@@ -34,6 +39,8 @@ interface EntityDetailFormProps {
   setEditAliasesText: (v: string) => void;
   editVariants: EntityVariant[];
   setEditVariants: React.Dispatch<React.SetStateAction<EntityVariant[]>>;
+  editPronouns: EntityPronouns | undefined;
+  setEditPronouns: React.Dispatch<React.SetStateAction<EntityPronouns | undefined>>;
   editAttributes: EntityAttribute[];
   setEditAttributes: React.Dispatch<React.SetStateAction<EntityAttribute[]>>;
   editRelationships: EntityRelationship[];
@@ -77,6 +84,8 @@ export function EntityDetailForm({
   setEditAliasesText,
   editVariants,
   setEditVariants,
+  editPronouns,
+  setEditPronouns,
   editAttributes,
   setEditAttributes,
   editRelationships,
@@ -95,11 +104,36 @@ export function EntityDetailForm({
   onScanMentions,
   onJumpToDoc,
 }: EntityDetailFormProps) {
+  const [portraitDragOver, setPortraitDragOver] = useState(false);
+  const portraitInputRef = useRef<HTMLInputElement | null>(null);
+
   return (
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <div style={{ position: 'relative' }}>
+        <div
+          style={{ display: 'flex', alignItems: 'center', gap: 14 }}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types).includes('Files')) {
+              e.preventDefault();
+              setPortraitDragOver(true);
+            }
+          }}
+          onDragLeave={() => setPortraitDragOver(false)}
+          onDrop={(e) => {
+            setPortraitDragOver(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f && f.type.startsWith('image/')) {
+              e.preventDefault();
+              void onUploadPortrait(f);
+            }
+          }}
+        >
+          <div
+            style={{ position: 'relative', cursor: 'pointer' }}
+            className={portraitDragOver ? 'is-drag-over' : undefined}
+            onClick={() => portraitInputRef.current?.click()}
+            title="Click or drop an image to upload portrait"
+          >
             {portraitSrc ? (
               <img src={portraitSrc} alt={selected.name} className="entity-avatar is-lg" />
             ) : (
@@ -117,11 +151,13 @@ export function EntityDetailForm({
               <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
                 <Camera size={12} /> {portraitSrc ? 'Change Portrait' : 'Upload Portrait'}
                 <input
+                  ref={portraitInputRef}
                   type="file"
                   accept=".png,.jpg,.jpeg,.webp,.gif,image/*"
                   style={{ display: 'none' }}
                   onChange={async (e) => {
                     const f = e.target.files?.[0];
+                    e.target.value = '';
                     if (!f) return;
                     await onUploadPortrait(f);
                   }}
@@ -272,7 +308,7 @@ export function EntityDetailForm({
         ))}
 
         <div>
-          <label className="entity-popover-label">Aliases (comma-separated, used for Unlinked Mentions scan)</label>
+          <label className="entity-popover-label">Aliases (comma-separated, insertable & used for Unlinked Mentions)</label>
           <input
             className="input"
             value={editAliasesText}
@@ -281,6 +317,98 @@ export function EntityDetailForm({
           />
         </div>
       </section>
+
+      {editKind === 'character' && (
+        <section className="entity-sheet-section">
+          <div className="entity-sheet-section-head">
+            <div>
+              <strong>Gender & Pronouns</strong>
+              <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                Linked pronouns preserve sentence case and update everywhere automatically when changed.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`variant-pill ${!editPronouns ? 'active' : ''}`}
+                onClick={() => setEditPronouns(undefined)}
+              >
+                None
+              </button>
+              {(['she-her', 'he-him', 'they-them', 'de-sie', 'de-er'] as Exclude<PronounPresetId, 'custom'>[]).map(
+                (pid) => {
+                  const preset = PRONOUN_PRESETS[pid];
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      className={`variant-pill ${editPronouns?.preset === pid ? 'active' : ''}`}
+                      onClick={() => setEditPronouns({ ...preset })}
+                    >
+                      {preset.subject} / {preset.object}
+                    </button>
+                  );
+                }
+              )}
+              <button
+                type="button"
+                className={`variant-pill ${editPronouns?.preset === 'custom' ? 'active' : ''}`}
+                onClick={() =>
+                  setEditPronouns(
+                    editPronouns
+                      ? { ...editPronouns, preset: 'custom' }
+                      : {
+                          preset: 'custom',
+                          genderLabel: '',
+                          subject: '',
+                          object: '',
+                          possessive: '',
+                          possessivePronoun: '',
+                          reflexive: '',
+                        }
+                  )
+                }
+              >
+                Custom
+              </button>
+            </div>
+          </div>
+
+          {editPronouns && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+              <div>
+                <label className="entity-popover-label">Gender Label</label>
+                <input
+                  className="input"
+                  value={editPronouns.genderLabel ?? ''}
+                  onChange={(e) =>
+                    setEditPronouns((prev) =>
+                      prev ? { ...prev, genderLabel: e.target.value } : prev
+                    )
+                  }
+                  placeholder="e.g. Female"
+                />
+              </div>
+              {(
+                ['subject', 'object', 'possessive', 'possessivePronoun', 'reflexive'] as PronounSlot[]
+              ).map((slot) => (
+                <div key={slot}>
+                  <label className="entity-popover-label">{PRONOUN_SLOT_LABELS[slot].label}</label>
+                  <input
+                    className="input"
+                    value={editPronouns[slot] ?? ''}
+                    onChange={(e) =>
+                      setEditPronouns((prev) =>
+                        prev ? { ...prev, preset: 'custom', [slot]: e.target.value } : prev
+                      )
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       <section className="entity-sheet-section">
         <div className="entity-sheet-section-head">

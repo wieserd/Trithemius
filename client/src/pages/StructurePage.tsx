@@ -30,6 +30,11 @@ import { ProjectTopBar } from '../components/ProjectTopBar';
 import { ImportToast } from '../components/ImportToast';
 import { PageStartPillSelect } from '../components/SpecialPageCards';
 import {
+  ConvertToBlockModal,
+  computeNodeConversionContext,
+  isAutoSpecialBinderNode,
+} from '../components/ConvertToBlockModal';
+import {
   AddSectionPopover,
   InsertNodePayload,
   NodeContextMenu,
@@ -66,7 +71,7 @@ import { MillerColumnsPanel } from '../features/structure/MillerColumnsPanel';
 
 export function StructurePage() {
   const { projectId } = useParams<{ projectId: string }>();
-  const { project, loading, error } = useProjectSync(projectId);
+  const { project, loading, error, refreshAll } = useProjectSync(projectId);
   const { t } = useI18n();
 
   const [viewMode, setViewMode] = useState<'columns' | 'outline' | 'trash'>('outline');
@@ -94,6 +99,7 @@ export function StructurePage() {
     node: BinderNode;
     zone: BookZone;
   } | null>(null);
+  const [convertModalNode, setConvertModalNode] = useState<BinderNode | null>(null);
 
   const selectedZone: BookZone = (project && selectedId && findNodeZone(project, selectedId)) || activeZone;
   const selectedZoneList = project ? getProjectZoneNodes(project, selectedZone) : [];
@@ -503,6 +509,7 @@ export function StructurePage() {
 
   const inspectorEl = (
     <NodeInspectorPanel
+      project={project}
       projectId={project.id}
       selectedZone={selectedZone}
       selectedNode={selectedNode}
@@ -809,11 +816,36 @@ export function StructurePage() {
               afterNodeId: ctxMenu.node.id,
             });
           }}
+          onConvertToBlock={
+            !isAutoSpecialBinderNode(ctxMenu.node)
+              ? () => setConvertModalNode(ctxMenu.node)
+              : undefined
+          }
           onMoveToZone={(targetZone) => void handleMoveNodeToZone(ctxMenu.node.id, targetZone)}
           onDelete={() => void handleTrashTreeNode(ctxMenu.node)}
           onClose={() => setCtxMenu(null)}
         />
       )}
+
+      {convertModalNode && (() => {
+        const convCtx = computeNodeConversionContext(project, convertModalNode);
+        return (
+          <ConvertToBlockModal
+            projectId={project.id}
+            node={convertModalNode}
+            hasPreviousDoc={convCtx.hasPreviousDoc}
+            parentTitle={convCtx.parentTitle}
+            isContinuation={convCtx.isContinuation}
+            onConverted={async (res) => {
+              if (res.placement === 'fold-previous' && selectedId === convertModalNode.id) {
+                setSelectedId(null);
+              }
+              await refreshAll();
+            }}
+            onClose={() => setConvertModalNode(null)}
+          />
+        );
+      })()}
 
       {importReport && (
         <ImportToast

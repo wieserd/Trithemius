@@ -1,5 +1,32 @@
 export type EntityKind = 'character' | 'place' | 'concept' | 'term';
 
+export type PronounPresetId = 'she-her' | 'he-him' | 'they-them' | 'de-sie' | 'de-er' | 'custom';
+export type PronounSlot = 'subject' | 'object' | 'possessive' | 'possessivePronoun' | 'reflexive';
+
+export interface EntityPronouns {
+  preset?: PronounPresetId;
+  genderLabel?: string;
+  subject: string;
+  object: string;
+  possessive: string;
+  possessivePronoun: string;
+  reflexive: string;
+}
+
+export type EntityFieldKind = 'name' | 'variant' | 'alias' | 'pronoun' | 'attribute';
+export type EntityImageSize = 'small' | 'medium' | 'full';
+
+export interface EntityInsertSpec {
+  entityId: string;
+  field?: EntityFieldKind;
+  variantId?: string;
+  aliasIndex?: number;
+  pronounSlot?: PronounSlot;
+  attributeKey?: string;
+  capitalize?: boolean;
+  insertImage?: boolean;
+}
+
 export interface EntityVariant {
   id: string;
   label: string;
@@ -32,6 +59,7 @@ export interface Entity {
   shortDescription?: string;
   aliases: string[];
   variants?: EntityVariant[];
+  pronouns?: EntityPronouns;
   attributes?: EntityAttribute[];
   relationships?: EntityRelationship[];
   milestones?: EntityMilestone[];
@@ -49,7 +77,12 @@ export interface UnlinkedMentionMatch {
   entityId: string;
   entityName: string;
   matchedText: string;
+  field?: EntityFieldKind;
   variantId?: string;
+  aliasIndex?: number;
+  pronounSlot?: PronounSlot;
+  attributeKey?: string;
+  capitalize?: boolean;
   count: number;
   preview: string;
 }
@@ -62,8 +95,25 @@ export interface UsageLocation {
   snippets?: string[];
 }
 
+export interface ParentBlockUsage {
+  blockId: string;
+  title: string;
+  count: number;
+}
+
+export interface IndirectUsageLocation {
+  docId: string;
+  title: string;
+  path: string;
+  viaBlockId: string;
+  viaBlockTitle: string;
+  count: number;
+}
+
 export interface UsageStat {
   count: number;
   docIds: string[];
   locations: UsageLocation[];
+  parentBlocks?: ParentBlockUsage[];
+  indirectLocations?: IndirectUsageLocation[];
 }

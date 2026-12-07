@@ -6,10 +6,17 @@ import {
   EntityAttribute,
   EntityKind,
   EntityMilestone,
+  EntityPronouns,
   EntityRelationship,
   EntityVariant,
+  PronounPresetId,
+  TipTapNode,
 } from '../types.js';
+import { resolveEntityLabel } from '../convert/entityHelpers.js';
+import { loadBlocks } from './blockStore.js';
+import { loadAllDocs, saveDoc } from './docStore.js';
 import { ALLOWED_PORTRAIT_EXTS, atomicWriteJson, getProjectDir, readJsonSafe } from './fsUtils.js';
+import { loadProject, saveProject } from './projectMetaStore.js';
 
 export async function loadEntities(projectId: string): Promise<Entity[]> {
   return (await readJsonSafe<Entity[]>(path.join(getProjectDir(projectId), 'entities.json'))) ?? [];
@@ -30,6 +37,7 @@ export async function upsertEntity(
     shortDescription?: string;
     aliases?: string[];
     variants?: EntityVariant[];
+    pronouns?: EntityPronouns | null;
     attributes?: EntityAttribute[];
     relationships?: EntityRelationship[];
     milestones?: EntityMilestone[];
@@ -41,6 +49,26 @@ export async function upsertEntity(
   }
 ): Promise<Entity> {
   const list = await loadEntities(projectId);
+  const sanitizePronouns = (raw?: EntityPronouns | null): EntityPronouns | undefined => {
+    if (!raw) return undefined;
+    const cleaned: EntityPronouns = {
+      ...(raw.preset ? { preset: raw.preset as PronounPresetId } : {}),
+      ...(raw.genderLabel && raw.genderLabel.trim() ? { genderLabel: raw.genderLabel.trim() } : {}),
+      subject: String(raw.subject ?? '').trim(),
+      object: String(raw.object ?? '').trim(),
+      possessive: String(raw.possessive ?? '').trim(),
+      possessivePronoun: String(raw.possessivePronoun ?? '').trim(),
+      reflexive: String(raw.reflexive ?? '').trim(),
+    };
+    const hasAny =
+      Boolean(cleaned.subject) ||
+      Boolean(cleaned.object) ||
+      Boolean(cleaned.possessive) ||
+      Boolean(cleaned.possessivePronoun) ||
+      Boolean(cleaned.reflexive) ||
+      Boolean(cleaned.genderLabel);
+    return hasAny ? cleaned : undefined;
+  };
   const sanitizeVariants = (items?: EntityVariant[]) =>
     (items ?? [])
       .map((v) => ({
@@ -90,6 +118,11 @@ export async function upsertEntity(
         existing.aliases = input.aliases.map((a) => String(a).trim()).filter(Boolean);
       }
       if (input.variants !== undefined) existing.variants = sanitizeVariants(input.variants);
+      if (input.pronouns !== undefined) {
+        const cleanPronouns = sanitizePronouns(input.pronouns);
+        if (cleanPronouns) existing.pronouns = cleanPronouns;
+        else delete existing.pronouns;
+      }
       if (input.attributes !== undefined) existing.attributes = sanitizeAttributes(input.attributes);
       if (input.relationships !== undefined) existing.relationships = sanitizeRelationships(input.relationships);
       if (input.milestones !== undefined) existing.milestones = sanitizeMilestones(input.milestones);
@@ -110,6 +143,7 @@ export async function upsertEntity(
   const cleanFolder = input.folder?.trim() ?? '';
   const cleanDesc = input.shortDescription?.trim() ?? '';
   const cleanPortrait = input.portraitFile?.trim() ?? '';
+  const cleanPronouns = sanitizePronouns(input.pronouns);
   const created: Entity = {
     id: input.id || uuidv4(),
     name: input.name.trim() || 'Unnamed Entity',
@@ -118,6 +152,7 @@ export async function upsertEntity(
     ...(cleanDesc ? { shortDescription: cleanDesc } : {}),
     aliases: (input.aliases ?? []).map((a) => String(a).trim()).filter(Boolean),
     ...(input.variants ? { variants: sanitizeVariants(input.variants) } : {}),
+    ...(cleanPronouns ? { pronouns: cleanPronouns } : {}),
     ...(input.attributes ? { attributes: sanitizeAttributes(input.attributes) } : {}),
     ...(input.relationships ? { relationships: sanitizeRelationships(input.relationships) } : {}),
     ...(input.milestones ? { milestones: sanitizeMilestones(input.milestones) } : {}),
@@ -187,12 +222,121 @@ export function getEntityPortraitPath(projectId: string, filename: string): stri
   return path.join(getEntityAssetsDir(projectId), filename);
 }
 
-export async function deleteEntity(projectId: string, entityId: string): Promise<void> {
+export function collectEntityPortraitAssets(
+  projectId: string,
+  entities: Entity[]
+): Array<{ fileName: string; sourcePath: string }> {
+  const seen = new Set<string>();
+  const assets: Array<{ fileName: string; sourcePath: string }> = [];
+  for (const ent of entities) {
+    const file = ent.portraitFile?.trim();
+    if (!file || !/^[a-zA-Z0-9._-]+$/.test(file) || seen.has(file)) continue;
+    seen.add(file);
+    assets.push({ fileName: file, sourcePath: getEntityPortraitPath(projectId, file) });
+  }
+  return assets;
+}
+
+function cleanupDeletedEntityInTipTap(
+  node: TipTapNode,
+  targetEntityId: string,
+  targetEntity: Entity | undefined
+): { doc: TipTapNode; flattenedRefs: number; removedImages: number } {
+  const cloned: TipTapNode = { ...node };
+  let flattenedRefs = 0;
+  let removedImages = 0;
+
+  if (Array.isArray(cloned.content)) {
+    const nextContent: TipTapNode[] = [];
+    for (const child of cloned.content) {
+      if (child.type === 'entityRef' && String(child.attrs?.entityId ?? '') === targetEntityId) {
+        const plain = resolveEntityLabel(targetEntity, child.attrs);
+        nextContent.push({
+          type: 'text',
+          text: plain,
+          ...(child.marks ? { marks: child.marks } : {}),
+        });
+        flattenedRefs++;
+        continue;
+      }
+      if (child.type === 'entityImage' && String(child.attrs?.entityId ?? '') === targetEntityId) {
+        removedImages++;
+        continue;
+      }
+      const res = cleanupDeletedEntityInTipTap(child, targetEntityId, targetEntity);
+      flattenedRefs += res.flattenedRefs;
+      removedImages += res.removedImages;
+      nextContent.push(res.doc);
+    }
+    if (
+      nextContent.length === 0 &&
+      (cloned.type === 'doc' || cloned.type === 'blockquote' || cloned.type === 'listItem')
+    ) {
+      nextContent.push({ type: 'paragraph' });
+    }
+    cloned.content = nextContent;
+  }
+
+  return { doc: cloned, flattenedRefs, removedImages };
+}
+
+export interface DeleteEntityResult {
+  flattenedRefs: number;
+  removedImages: number;
+  updatedDocIds: string[];
+  updatedBlockIds: string[];
+}
+
+export async function deleteEntity(projectId: string, entityId: string): Promise<DeleteEntityResult> {
   const list = await loadEntities(projectId);
   const target = list.find((e) => e.id === entityId);
+
+  let flattenedRefs = 0;
+  let removedImages = 0;
+  const updatedDocIds: string[] = [];
+  const updatedBlockIds: string[] = [];
+
+  const allDocs = await loadAllDocs(projectId);
+  for (const docData of allDocs.values()) {
+    const res = cleanupDeletedEntityInTipTap(docData.doc, entityId, target);
+    if (res.flattenedRefs > 0 || res.removedImages > 0) {
+      await saveDoc(projectId, { ...docData, doc: res.doc });
+      updatedDocIds.push(docData.id);
+      flattenedRefs += res.flattenedRefs;
+      removedImages += res.removedImages;
+    }
+  }
+
+  const allBlocks = await loadBlocks(projectId);
+  const blocksDir = path.join(getProjectDir(projectId), 'blocks');
+  for (const blk of allBlocks) {
+    const res = cleanupDeletedEntityInTipTap(blk.doc, entityId, target);
+    if (res.flattenedRefs > 0 || res.removedImages > 0) {
+      await atomicWriteJson(path.join(blocksDir, `${blk.id}.json`), {
+        ...blk,
+        doc: res.doc,
+        updatedAt: new Date().toISOString(),
+      });
+      updatedBlockIds.push(blk.id);
+      flattenedRefs += res.flattenedRefs;
+      removedImages += res.removedImages;
+    }
+  }
+
   if (target?.portraitFile && /^[a-zA-Z0-9._-]+$/.test(target.portraitFile)) {
     await fs.rm(path.join(getEntityAssetsDir(projectId), target.portraitFile), { force: true });
   }
   const filtered = list.filter((e) => e.id !== entityId);
   await saveEntities(projectId, filtered);
+
+  if (updatedDocIds.length > 0) {
+    try {
+      const project = await loadProject(projectId);
+      await saveProject(project);
+    } catch {
+      // Ignore if synthetic directory lacks project.json
+    }
+  }
+
+  return { flattenedRefs, removedImages, updatedDocIds, updatedBlockIds };
 }

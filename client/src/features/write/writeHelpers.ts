@@ -1,13 +1,19 @@
 import { BinderNode, BookZone, TipTapNode } from '../../types';
 
 export type DockSide = 'left' | 'right' | 'hidden';
-export type PanelKey = 'structure' | 'blocks' | 'entities';
+export type PanelKey = 'structure' | 'blocks' | 'entities' | 'footnotes';
 
 export interface DockState {
   structure: DockSide;
   blocks: DockSide;
   entities: DockSide;
-  lastSide: { structure: 'left' | 'right'; blocks: 'left' | 'right'; entities: 'left' | 'right' };
+  footnotes: DockSide;
+  lastSide: {
+    structure: 'left' | 'right';
+    blocks: 'left' | 'right';
+    entities: 'left' | 'right';
+    footnotes: 'left' | 'right';
+  };
 }
 
 export function loadInitialDockState(): DockState {
@@ -19,10 +25,12 @@ export function loadInitialDockState(): DockState {
         structure: p.structure === 'right' || p.structure === 'hidden' ? p.structure : 'left',
         blocks: p.blocks === 'right' || p.blocks === 'hidden' ? p.blocks : 'left',
         entities: p.entities === 'right' || p.entities === 'hidden' ? p.entities : 'left',
+        footnotes: p.footnotes === 'right' || p.footnotes === 'hidden' ? p.footnotes : 'left',
         lastSide: {
           structure: p.lastSide?.structure === 'right' ? 'right' : 'left',
           blocks: p.lastSide?.blocks === 'right' ? 'right' : 'left',
           entities: p.lastSide?.entities === 'right' ? 'right' : 'left',
+          footnotes: p.lastSide?.footnotes === 'right' ? 'right' : 'left',
         },
       };
     }
@@ -33,7 +41,8 @@ export function loadInitialDockState(): DockState {
     structure: 'left',
     blocks: 'left',
     entities: 'left',
-    lastSide: { structure: 'left', blocks: 'left', entities: 'left' },
+    footnotes: 'left',
+    lastSide: { structure: 'left', blocks: 'left', entities: 'left', footnotes: 'left' },
   };
 }
 

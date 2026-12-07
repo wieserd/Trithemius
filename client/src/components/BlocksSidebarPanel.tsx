@@ -355,6 +355,8 @@ export function BlocksSidebarPanel({
                     const count = usage?.count ?? 0;
                     const inThisDoc = Boolean(activeDocId && usage?.docIds.includes(activeDocId));
                     const locs = usage?.locations ?? [];
+                    const parentBlocks = usage?.parentBlocks ?? [];
+                    const indirectLocs = usage?.indirectLocations ?? [];
                     const usageExpanded = expandedUsageId === blk.id;
 
                     return (
@@ -466,21 +468,53 @@ export function BlocksSidebarPanel({
                           </button>
                         </div>
 
-                        {usageExpanded && locs.length > 0 && (
-                          <div className="blocks-sidebar-locs">
-                            {locs.map((loc) => (
-                              <button
-                                key={loc.docId}
-                                type="button"
-                                className="block-usage-loc-btn"
-                                onClick={() => onNavigateToDoc(loc.docId)}
-                              >
-                                <span className="block-usage-loc-path">{loc.path}</span>
-                                <span className="badge">{loc.count}×</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                        {usageExpanded &&
+                          (locs.length > 0 || parentBlocks.length > 0 || indirectLocs.length > 0) && (
+                            <div className="blocks-sidebar-locs">
+                              {locs.map((loc) => (
+                                <button
+                                  key={loc.docId}
+                                  type="button"
+                                  className="block-usage-loc-btn"
+                                  onClick={() => onNavigateToDoc(loc.docId)}
+                                >
+                                  <span className="block-usage-loc-path">{loc.path}</span>
+                                  <span className="badge">{loc.count}×</span>
+                                </button>
+                              ))}
+                              {parentBlocks.map((pb) => (
+                                <button
+                                  key={`parent-${pb.blockId}`}
+                                  type="button"
+                                  className="block-usage-loc-btn"
+                                  onClick={() =>
+                                    openDedicatedWindow(
+                                      `/project/${projectId}/blocks?blockId=${encodeURIComponent(pb.blockId)}`,
+                                      `trithemius-blocks-${projectId}`,
+                                      1040,
+                                      740
+                                    )
+                                  }
+                                >
+                                  <span className="block-usage-loc-path">Nested in: {pb.title}</span>
+                                  <span className="badge">{pb.count}×</span>
+                                </button>
+                              ))}
+                              {indirectLocs.map((iloc) => (
+                                <button
+                                  key={`indirect-${iloc.docId}-${iloc.viaBlockId}-${iloc.viaBlockTitle}`}
+                                  type="button"
+                                  className="block-usage-loc-btn"
+                                  onClick={() => onNavigateToDoc(iloc.docId)}
+                                >
+                                  <span className="block-usage-loc-path">
+                                    {iloc.path} · via {iloc.viaBlockTitle}
+                                  </span>
+                                  <span className="badge">{iloc.count}×</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                       </div>
                     );
                   })}

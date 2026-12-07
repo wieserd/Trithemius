@@ -1,11 +1,43 @@
 import { parse as parseHtml, HTMLElement, Node as HtmlNode, NodeType as HtmlNodeType } from 'node-html-parser';
-import { ContentBlock, Entity, TipTapMark, TipTapNode } from '../types.js';
+import {
+  ContentBlock,
+  Entity,
+  Footnote,
+  FootnoteNumberingMode,
+  TipTapMark,
+  TipTapNode,
+} from '../types.js';
 import { resolveEntityLabel } from './entityHelpers.js';
+
+export interface FootnoteCollector {
+  mode: FootnoteNumberingMode;
+  epubMode?: boolean;
+  counter: number;
+  chapterEntries: Array<{ id: string; number: number; html: string }>;
+}
 
 export interface ResolveContext {
   entities: Map<string, Entity>;
   blocks: Map<string, ContentBlock>;
+  footnotes?: Map<string, Footnote>;
+  footnoteCollector?: FootnoteCollector;
   visited?: Set<string>;
+  entityAssetUrlPrefix?: string;
+}
+
+export function flushFootnotesHtml(collector: FootnoteCollector): string {
+  if (collector.chapterEntries.length === 0) return '';
+  const items = collector.chapterEntries
+    .map((entry) =>
+      collector.epubMode
+        ? `<aside id="fn-${escapeHtml(entry.id)}" epub:type="footnote" role="doc-footnote" class="book-footnote-item"><p><a href="#fnref-${escapeHtml(entry.id)}" class="footnote-backref">${entry.number}.</a> ${entry.html}</p></aside>`
+        : `<div class="book-footnote-item"><span class="footnote-num">${entry.number}.</span> ${entry.html}</div>`
+    )
+    .join('\n');
+  collector.chapterEntries = [];
+  return collector.epubMode
+    ? `<section class="book-footnotes" epub:type="footnotes">\n${items}\n</section>`
+    : `<section class="book-footnotes">\n${items}\n</section>`;
 }
 
 export function emptyDoc(initialText = ''): TipTapNode {
@@ -77,14 +109,27 @@ function convertInlineNodes(nodes: HtmlNode[], marks: TipTapMark[] = []): TipTap
 
     const entityId = el.getAttribute('data-entity-id');
     if (entityId) {
+      const field = el.getAttribute('data-field');
       const variantId = el.getAttribute('data-variant-id');
+      const aliasIndexRaw = el.getAttribute('data-alias-index');
+      const pronounSlot = el.getAttribute('data-pronoun-slot');
+      const attributeKey = el.getAttribute('data-attribute-key');
+      const capitalizeRaw = el.getAttribute('data-capitalize');
+      const attrs: Record<string, unknown> = {
+        entityId,
+        label: el.getAttribute('data-label') ?? el.text.trim(),
+      };
+      if (field) attrs.field = field;
+      if (variantId) attrs.variantId = variantId;
+      if (aliasIndexRaw !== null && aliasIndexRaw !== '' && !Number.isNaN(Number(aliasIndexRaw))) {
+        attrs.aliasIndex = Number(aliasIndexRaw);
+      }
+      if (pronounSlot) attrs.pronounSlot = pronounSlot;
+      if (attributeKey) attrs.attributeKey = attributeKey;
+      if (capitalizeRaw === 'true') attrs.capitalize = true;
       out.push({
         type: 'entityRef',
-        attrs: {
-          entityId,
-          label: el.getAttribute('data-label') ?? el.text.trim(),
-          ...(variantId ? { variantId } : {}),
-        },
+        attrs,
       });
       continue;
     }
@@ -163,6 +208,25 @@ function convertBlockNodes(nodes: HtmlNode[]): TipTapNode[] {
       blocks.push({
         type: 'blockRef',
         attrs: { blockId },
+      });
+      continue;
+    }
+
+    const entityImageId = el.getAttribute('data-entity-image-id');
+    if (entityImageId) {
+      flushInline();
+      const rawSize = el.getAttribute('data-size');
+      const size = rawSize === 'small' || rawSize === 'full' ? rawSize : 'medium';
+      const showCaptionAttr = el.getAttribute('data-show-caption');
+      const caption = el.getAttribute('data-caption');
+      blocks.push({
+        type: 'entityImage',
+        attrs: {
+          entityId: entityImageId,
+          size,
+          showCaption: showCaptionAttr !== 'false',
+          ...(caption !== null ? { caption } : {}),
+        },
       });
       continue;
     }
@@ -328,6 +392,39 @@ export function tipTapToHtml(node: TipTapNode, ctx?: ResolveContext): string {
       const label = resolveEntityLabel(entity, node.attrs);
       return escapeHtml(label);
     }
+    case 'footnoteRef': {
+      const footnoteId = String(node.attrs?.footnoteId ?? '');
+      const fn = ctx?.footnotes?.get(footnoteId);
+      const collector = ctx?.footnoteCollector;
+      if (!fn || !collector) return '';
+      collector.counter++;
+      const num = collector.counter;
+      let bodyHtml = tipTapToHtml(fn.doc, { ...ctx, footnoteCollector: undefined }).trim();
+      if (/^<p>[\s\S]*<\/p>$/.test(bodyHtml) && (bodyHtml.match(/<p>/g)?.length ?? 0) === 1) {
+        bodyHtml = bodyHtml.slice(3, -4);
+      }
+      if (!bodyHtml || bodyHtml === '<br>') bodyHtml = '';
+      collector.chapterEntries.push({ id: fn.id, number: num, html: bodyHtml });
+      if (collector.epubMode) {
+        return `<a epub:type="noteref" role="doc-noteref" id="fnref-${escapeHtml(fn.id)}" href="#fn-${escapeHtml(fn.id)}" class="footnote-ref"><sup>${num}</sup></a>`;
+      }
+      return `<sup class="footnote-ref" id="fnref-${escapeHtml(fn.id)}">${num}</sup>`;
+    }
+    case 'entityImage': {
+      const entityId = String(node.attrs?.entityId ?? '');
+      const entity = ctx?.entities.get(entityId);
+      if (!entity?.portraitFile) return '';
+      const rawSize = String(node.attrs?.size ?? 'medium');
+      const size = rawSize === 'small' || rawSize === 'full' ? rawSize : 'medium';
+      const showCaption = node.attrs?.showCaption !== false && node.attrs?.showCaption !== 'false';
+      const rawCap = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
+      const captionText = rawCap || entity.name;
+      const prefix = ctx?.entityAssetUrlPrefix ?? '';
+      const src = `${prefix}${entity.portraitFile}`;
+      return `<figure class="entity-figure size-${size}"><img src="${escapeHtml(src)}" alt="${escapeHtml(captionText)}" />${
+        showCaption && captionText ? `<figcaption>${escapeHtml(captionText)}</figcaption>` : ''
+      }</figure>`;
+    }
     case 'blockRef': {
       const blockId = String(node.attrs?.blockId ?? '');
       const block = ctx?.blocks.get(blockId);
@@ -373,6 +470,9 @@ export function tipTapToPlainText(node: TipTapNode, ctx?: ResolveContext): strin
       const entity = ctx?.entities.get(entityId);
       return resolveEntityLabel(entity, node.attrs);
     }
+    case 'entityImage':
+    case 'footnoteRef':
+      return '';
     case 'blockRef': {
       const blockId = String(node.attrs?.blockId ?? '');
       const block = ctx?.blocks.get(blockId);
@@ -393,22 +493,29 @@ export function countWords(text: string): number {
   return trimmed.split(/\s+/).length;
 }
 
-export function collectRefsInDoc(node: TipTapNode): { entityIds: string[]; blockIds: string[] } {
+export function collectRefsInDoc(node: TipTapNode): {
+  entityIds: string[];
+  blockIds: string[];
+  footnoteIds: string[];
+} {
   const entityIds: string[] = [];
   const blockIds: string[] = [];
+  const footnoteIds: string[] = [];
 
   const walk = (n: TipTapNode) => {
-    if (n.type === 'entityRef' && n.attrs?.entityId) {
+    if ((n.type === 'entityRef' || n.type === 'entityImage') && n.attrs?.entityId) {
       entityIds.push(String(n.attrs.entityId));
     } else if (n.type === 'blockRef' && n.attrs?.blockId) {
       blockIds.push(String(n.attrs.blockId));
+    } else if (n.type === 'footnoteRef' && n.attrs?.footnoteId) {
+      footnoteIds.push(String(n.attrs.footnoteId));
     }
     for (const child of n.content ?? []) {
       walk(child);
     }
   };
   walk(node);
-  return { entityIds, blockIds };
+  return { entityIds, blockIds, footnoteIds };
 }
 
 export function extractEntitySnippets(doc: TipTapNode, ctx: ResolveContext): Map<string, string[]> {

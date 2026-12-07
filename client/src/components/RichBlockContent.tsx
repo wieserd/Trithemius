@@ -1,11 +1,13 @@
 import React from 'react';
 import { ContentBlock, Entity, TipTapNode } from '../types';
-import { resolveEntityLabel } from '../utils/entityHelpers';
+import { entityPortraitUrl, resolveEntityLabel } from '../utils/entityHelpers';
 
 interface RichDocBodyProps {
+  projectId?: string;
   doc: TipTapNode;
   entities: Map<string, Entity>;
   blocks: Map<string, ContentBlock>;
+  footnoteNumbers?: Map<string, number>;
   visited?: Set<string>;
   renderBlockRef?: (blockId: string, attrs: Record<string, unknown>, key: string) => React.ReactNode;
 }
@@ -13,12 +15,22 @@ interface RichDocBodyProps {
 function renderInline(
   nodes: TipTapNode[] | undefined,
   entities: Map<string, Entity>,
+  footnoteNumbers: Map<string, number> | undefined,
   keyPrefix: string
 ): React.ReactNode {
   if (!nodes || nodes.length === 0) return null;
   return nodes.map((n, idx) => {
     const key = `${keyPrefix}-${idx}`;
     if (n.type === 'hardBreak') return <br key={key} />;
+    if (n.type === 'footnoteRef') {
+      const fnId = String(n.attrs?.footnoteId ?? '');
+      const num = footnoteNumbers?.get(fnId);
+      return (
+        <sup key={key} className="footnote-sup">
+          {num ?? '•'}
+        </sup>
+      );
+    }
     if (n.type === 'entityRef') {
       const entityId = String(n.attrs?.entityId ?? '');
       const ent = entities.get(entityId);
@@ -56,6 +68,9 @@ function renderInline(
           case 'code':
             el = <code>{el}</code>;
             break;
+          case 'footnoteAnchor':
+            el = <span className="footnote-anchor">{el}</span>;
+            break;
           case 'link': {
             const href = String(m.attrs?.href ?? '#');
             el = (
@@ -69,7 +84,7 @@ function renderInline(
       }
       return <React.Fragment key={key}>{el}</React.Fragment>;
     }
-    return <React.Fragment key={key}>{renderInline(n.content, entities, key)}</React.Fragment>;
+    return <React.Fragment key={key}>{renderInline(n.content, entities, footnoteNumbers, key)}</React.Fragment>;
   });
 }
 
@@ -77,21 +92,23 @@ function renderBlockNodes(
   nodes: TipTapNode[] | undefined,
   entities: Map<string, Entity>,
   blocks: Map<string, ContentBlock>,
+  footnoteNumbers: Map<string, number> | undefined,
   visited: Set<string>,
   keyPrefix: string,
-  customBlockRef?: (blockId: string, attrs: Record<string, unknown>, key: string) => React.ReactNode
+  customBlockRef?: (blockId: string, attrs: Record<string, unknown>, key: string) => React.ReactNode,
+  projectId?: string
 ): React.ReactNode {
   if (!nodes || nodes.length === 0) return null;
   return nodes.map((n, idx) => {
     const key = `${keyPrefix}-${idx}`;
     switch (n.type) {
       case 'paragraph': {
-        const inline = renderInline(n.content, entities, key);
+        const inline = renderInline(n.content, entities, footnoteNumbers, key);
         return <p key={key}>{inline ?? <br />}</p>;
       }
       case 'heading': {
         const lvl = Math.min(3, Math.max(1, Number(n.attrs?.level ?? 1)));
-        const inline = renderInline(n.content, entities, key);
+        const inline = renderInline(n.content, entities, footnoteNumbers, key);
         if (lvl === 1) return <h1 key={key}>{inline}</h1>;
         if (lvl === 2) return <h2 key={key}>{inline}</h2>;
         return <h3 key={key}>{inline}</h3>;
@@ -99,25 +116,25 @@ function renderBlockNodes(
       case 'blockquote':
         return (
           <blockquote key={key}>
-            {renderBlockNodes(n.content, entities, blocks, visited, key, customBlockRef)}
+            {renderBlockNodes(n.content, entities, blocks, footnoteNumbers, visited, key, customBlockRef, projectId)}
           </blockquote>
         );
       case 'bulletList':
         return (
           <ul key={key}>
-            {renderBlockNodes(n.content, entities, blocks, visited, key, customBlockRef)}
+            {renderBlockNodes(n.content, entities, blocks, footnoteNumbers, visited, key, customBlockRef, projectId)}
           </ul>
         );
       case 'orderedList':
         return (
           <ol key={key}>
-            {renderBlockNodes(n.content, entities, blocks, visited, key, customBlockRef)}
+            {renderBlockNodes(n.content, entities, blocks, footnoteNumbers, visited, key, customBlockRef, projectId)}
           </ol>
         );
       case 'listItem':
         return (
           <li key={key}>
-            {renderBlockNodes(n.content, entities, blocks, visited, key, customBlockRef)}
+            {renderBlockNodes(n.content, entities, blocks, footnoteNumbers, visited, key, customBlockRef, projectId)}
           </li>
         );
       case 'codeBlock':
@@ -128,6 +145,31 @@ function renderBlockNodes(
         );
       case 'horizontalRule':
         return <hr key={key} />;
+      case 'entityImage': {
+        const entityId = String(n.attrs?.entityId ?? '');
+        const ent = entities.get(entityId);
+        const src = projectId ? entityPortraitUrl(projectId, ent?.portraitFile) : null;
+        if (!src) {
+          return (
+            <p key={key} className="static-doc-placeholder">
+              [{ent?.name ?? 'Entity'} Portrait]
+            </p>
+          );
+        }
+        const rawSize = String(n.attrs?.size ?? 'medium');
+        const size = rawSize === 'small' || rawSize === 'full' ? rawSize : 'medium';
+        const showCaption = n.attrs?.showCaption !== false;
+        const captionText =
+          typeof n.attrs?.caption === 'string' && n.attrs.caption.trim()
+            ? n.attrs.caption.trim()
+            : ent?.name ?? '';
+        return (
+          <figure key={key} className={`entity-figure size-${size}`}>
+            <img src={src} alt={captionText || 'Portrait'} />
+            {showCaption && captionText && <figcaption>{captionText}</figcaption>}
+          </figure>
+        );
+      }
       case 'blockRef': {
         const blockId = String(n.attrs?.blockId ?? '');
         if (customBlockRef) {
@@ -152,24 +194,41 @@ function renderBlockNodes(
         nextVisited.add(blockId);
         return (
           <React.Fragment key={key}>
-            {renderBlockNodes(blk.doc.content, entities, blocks, nextVisited, `${key}-blk`)}
+            {renderBlockNodes(blk.doc.content, entities, blocks, footnoteNumbers, nextVisited, `${key}-blk`, undefined, projectId)}
           </React.Fragment>
         );
       }
       default:
         return (
           <React.Fragment key={key}>
-            {renderBlockNodes(n.content, entities, blocks, visited, key, customBlockRef)}
+            {renderBlockNodes(n.content, entities, blocks, footnoteNumbers, visited, key, customBlockRef, projectId)}
           </React.Fragment>
         );
     }
   });
 }
 
-export function RichDocBody({ doc, entities, blocks, visited, renderBlockRef }: RichDocBodyProps) {
+export function RichDocBody({
+  projectId,
+  doc,
+  entities,
+  blocks,
+  footnoteNumbers,
+  visited,
+  renderBlockRef,
+}: RichDocBodyProps) {
   return (
     <>
-      {renderBlockNodes(doc.content, entities, blocks, visited ?? new Set(), 'rich', renderBlockRef)}
+      {renderBlockNodes(
+        doc.content,
+        entities,
+        blocks,
+        footnoteNumbers,
+        visited ?? new Set(),
+        'rich',
+        renderBlockRef,
+        projectId
+      )}
     </>
   );
 }

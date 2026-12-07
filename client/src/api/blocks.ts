@@ -1,4 +1,10 @@
-import { ContentBlock, ProjectMeta, TipTapNode, UsageStat } from '../types';
+import {
+  ContentBlock,
+  ConvertNodeToBlockOptions,
+  ConvertNodeToBlockResult,
+  TipTapNode,
+  UsageStat,
+} from '../types';
 import { apiJson } from './http';
 
 export const blocksApi = {
@@ -25,7 +31,7 @@ export const blocksApi = {
   exportBlocksJsonBlob: async (
     id: string,
     opts?: { blockId?: string; folder?: string }
-  ): Promise<{ blob: Blob; fileName: string }> => {
+  ): Promise<{ blob: Blob; fileName: string; bundledDependencyCount: number }> => {
     const qs = new URLSearchParams();
     if (opts?.blockId) qs.set('blockId', opts.blockId);
     if (opts?.folder) qs.set('folder', opts.folder);
@@ -37,9 +43,12 @@ export const blocksApi = {
     }
     const cd = res.headers.get('content-disposition') ?? '';
     const match = cd.match(/filename="([^"]+)"/i);
+    const bundledHeader = res.headers.get('x-trithemius-bundled-dependencies');
+    const bundledDependencyCount = bundledHeader ? Number.parseInt(bundledHeader, 10) || 0 : 0;
     return {
       blob: await res.blob(),
       fileName: match?.[1] || 'blocks.json',
+      bundledDependencyCount,
     };
   },
   importBlocksJson: (id: string, file: File, mode: 'append' | 'replace') => {
@@ -55,13 +64,9 @@ export const blocksApi = {
       usage: Record<string, UsageStat>;
     }>(`/api/projects/${id}/blocks/import-json`, { method: 'POST', body: fd });
   },
-  convertNodeToBlock: (
-    id: string,
-    nodeId: string,
-    body?: { folder?: string; replaceInPreviousDoc?: boolean }
-  ) =>
-    apiJson<{ project: ProjectMeta; block: ContentBlock; insertedIntoDocId: string | null }>(
-      `/api/projects/${id}/nodes/${nodeId}/convert-to-block`,
-      { method: 'POST', body: JSON.stringify(body ?? {}) }
-    ),
+  convertNodeToBlock: (id: string, nodeId: string, body?: ConvertNodeToBlockOptions) =>
+    apiJson<ConvertNodeToBlockResult>(`/api/projects/${id}/nodes/${nodeId}/convert-to-block`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
 };

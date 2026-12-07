@@ -8,6 +8,7 @@ import { registerBinderRoutes } from './routes/binder.routes.js';
 import { registerBlockRoutes } from './routes/blocks.routes.js';
 import { registerEntityRoutes } from './routes/entities.routes.js';
 import { registerExportRoutes } from './routes/export.routes.js';
+import { registerFootnoteRoutes } from './routes/footnotes.routes.js';
 import { registerImportRoutes } from './routes/import.routes.js';
 import { registerProjectRoutes } from './routes/projects.routes.js';
 import { registerSystemRoutes } from './routes/system.routes.js';
@@ -25,6 +26,7 @@ export function createApp() {
   registerBinderRoutes(app);
   registerEntityRoutes(app);
   registerBlockRoutes(app);
+  registerFootnoteRoutes(app);
   registerTemplateRoutes(app);
   registerExportRoutes(app);
   registerImportRoutes(app);

@@ -3,6 +3,7 @@ import {
   ContentBlock,
   DocumentData,
   Entity,
+  Footnote,
   PageStartRule,
   ProjectMeta,
   SpecialPageKind,
@@ -107,6 +108,7 @@ function headingCommand(topLevel: 'chapter' | 'section', depth: number): string 
 interface SerializeLatexContext {
   entities: Map<string, Entity>;
   blocks: Map<string, ContentBlock>;
+  footnotes: Map<string, Footnote>;
   visited: Set<string>;
   topLevel: 'chapter' | 'section';
   baseDepth: number;
@@ -254,10 +256,26 @@ export function serializeTipTapToLatex(
       const entityId = String(node.attrs?.entityId ?? '');
       const ent = ctx.entities.get(entityId);
       const label = escapeLatexSingleLine(resolveEntityLabel(ent, node.attrs));
-      if (ctx.includeIndex && ent?.includeInIndex && label) {
+      const field = typeof node.attrs?.field === 'string' ? node.attrs.field : '';
+      if (ctx.includeIndex && ent?.includeInIndex && label && field !== 'pronoun') {
         return `${label}\\index{${escapeLatexIndexKey(ent.name)}}`;
       }
       return label;
+    }
+    case 'entityImage': {
+      const entityId = String(node.attrs?.entityId ?? '');
+      const ent = ctx.entities.get(entityId);
+      if (!ent?.portraitFile) return '';
+      const rawSize = String(node.attrs?.size ?? 'medium');
+      const widthFrac = rawSize === 'small' ? '0.32' : rawSize === 'full' ? '0.85' : '0.55';
+      const showCaption = node.attrs?.showCaption !== false && node.attrs?.showCaption !== 'false';
+      const rawCap = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
+      const captionText = rawCap || ent.name;
+      const capLine =
+        showCaption && captionText
+          ? `\n\\par\\smallskip{\\small\\itshape ${escapeLatexSingleLine(captionText)}}`
+          : '';
+      return `\\begin{center}\n\\includegraphics[width=${widthFrac}\\textwidth,height=0.45\\textheight,keepaspectratio]{${ent.portraitFile}}${capLine}\n\\end{center}`;
     }
     case 'blockRef': {
       const blockId = String(node.attrs?.blockId ?? '');
@@ -267,6 +285,15 @@ export function serializeTipTapToLatex(
       const nextVisited = new Set(ctx.visited);
       nextVisited.add(blockId);
       return serializeTipTapToLatex(blk.doc, { ...ctx, visited: nextVisited });
+    }
+    case 'footnoteRef': {
+      const footnoteId = String(node.attrs?.footnoteId ?? '');
+      const fn = ctx.footnotes.get(footnoteId);
+      if (!fn) return '';
+      const rawBody = serializeTipTapToLatex(fn.doc, { ...ctx, dropCapNextPara: undefined }).trim();
+      if (!rawBody) return '';
+      const bodyTex = rawBody.replace(/\n{2,}/g, '\\par ');
+      return `\\footnote{${bodyTex}}`;
     }
     default:
       return serializeChildren('');
@@ -279,10 +306,12 @@ export function serializeProjectToLatex(
   entities: Entity[],
   blocks: ContentBlock[],
   template: TemplateDetail,
-  options: LatexOptions = {}
+  options: LatexOptions = {},
+  footnotes: Footnote[] = []
 ): string {
   const entityMap = new Map(entities.map((e) => [e.id, e]));
   const blockMap = new Map(blocks.map((b) => [b.id, b]));
+  const footnoteMap = new Map(footnotes.map((f) => [f.id, f]));
   const isBook = template.topLevelHeading === 'chapter';
   const design = normalizeBookDesign(template.design);
   const pagination = resolveBookPagination(project, template);
@@ -399,6 +428,7 @@ export function serializeProjectToLatex(
     return serializeTipTapToLatex(docToSerialize, {
       entities: entityMap,
       blocks: blockMap,
+      footnotes: footnoteMap,
       visited: new Set(),
       topLevel: template.topLevelHeading,
       baseDepth,
@@ -783,5 +813,15 @@ export function serializeProjectToLatex(
   result = result.replaceAll('%%TRITHEMIUS_TITLE_PAGE%%', titlePageTex);
   result = result.replaceAll('%%TRITHEMIUS_COPYRIGHT_PAGE%%', legacyCopyrightPageTex);
   result = result.replaceAll('%%TRITHEMIUS_BODY%%', bodyChunks.join('\n\n'));
+  if (result.includes('\\includegraphics') && !result.includes('graphicx') && result.includes('\\begin{document}')) {
+    result = result.replace('\\begin{document}', '\\usepackage{graphicx}\n\\begin{document}');
+  }
+  if (result.includes('\\footnote{') && result.includes('\\begin{document}')) {
+    const fnRule =
+      project.settings.footnoteNumbering === 'per-chapter'
+        ? '\\makeatletter\\@ifundefined{c@chapter}{}{\\counterwithin{footnote}{chapter}}\\makeatother'
+        : '\\makeatletter\\@ifundefined{c@chapter}{}{\\counterwithout{footnote}{chapter}}\\makeatother';
+    result = result.replace('\\begin{document}', `${fnRule}\n\\begin{document}`);
+  }
   return result;
 }

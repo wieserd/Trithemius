@@ -1,8 +1,9 @@
 import path from 'path';
-import { AppSettings, UiLanguage } from '../types.js';
+import { AppSettings, AppTheme, UiLanguage } from '../types.js';
 import { atomicWriteJson, getAppRoot, readJsonSafe } from './fsUtils.js';
 
 const VALID_UI_LANGUAGES = new Set<UiLanguage>(['en', 'de', 'es', 'it', 'ru']);
+const VALID_THEMES = new Set<AppTheme>(['light', 'sepia', 'dark']);
 
 export function getDefaultAppSettings(): AppSettings {
   return {
@@ -11,6 +12,9 @@ export function getDefaultAppSettings(): AppSettings {
     editorFontSize: 'normal',
     defaultEditorFont: 'serif',
     defaultWriteView: 'continuous',
+    theme: 'light',
+    typewriterScroll: false,
+    smartTypography: true,
   };
 }
 
@@ -31,6 +35,9 @@ export function normalizeAppSettings(raw?: Partial<AppSettings> | null): AppSett
       raw?.defaultWriteView === 'single' || raw?.defaultWriteView === 'print'
         ? raw.defaultWriteView
         : def.defaultWriteView,
+    theme: raw?.theme && VALID_THEMES.has(raw.theme) ? raw.theme : def.theme,
+    typewriterScroll: typeof raw?.typewriterScroll === 'boolean' ? raw.typewriterScroll : def.typewriterScroll,
+    smartTypography: typeof raw?.smartTypography === 'boolean' ? raw.smartTypography : def.smartTypography,
   };
 }
 

@@ -1,29 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
+  AlignCenterVertical,
   Search,
   ChevronRight,
   PanelLeft,
   ScrollText,
   FileText,
   BookOpen,
+  Moon,
   Plus,
   FolderPlus,
   Blocks,
+  Replace,
+  Sun,
   Users,
+  MessageSquareQuote,
 } from 'lucide-react';
 import { api, openDedicatedWindow, tipTapToPreviewText } from '../api';
 import {
+  AppTheme,
   BinderNode,
   BlockDisplayMode,
   BookZone,
   DocumentData,
+  EntityInsertSpec,
   ImportReport,
   PageStartRule,
   SectionRole,
   SpecialPageKind,
   TemplateDetail,
   TipTapNode,
+  WritingGoals,
 } from '../types';
 import { broadcastLocalSync, useProjectSync } from '../hooks/useProjectSync';
 import { useI18n } from '../i18n';
@@ -31,9 +39,14 @@ import { ProjectTopBar } from '../components/ProjectTopBar';
 import { QuickJumpModal } from '../components/QuickJumpModal';
 import { ImportToast } from '../components/ImportToast';
 import { PrintPreviewPane } from '../components/PrintPreviewPane';
+import {
+  ConvertToBlockModal,
+  computeNodeConversionContext,
+} from '../components/ConvertToBlockModal';
 import { InsertNodePayload } from '../components/SectionActionMenu';
 import { resolveClientRole } from '../utils/sectionRoles';
 import { resolveBookTitle } from '../utils/bookStructure';
+import { buildEntityRefAttrs } from '../utils/entityHelpers';
 import { DropImportPayload, NativeDragDetail, hasExternalFiles } from '../utils/binderTree';
 import {
   DockSide,
@@ -46,13 +59,17 @@ import {
 } from '../features/write/writeHelpers';
 import { DockSidebarRail, DockSnapOverlay } from '../features/write/DockSidebarRail';
 import { DropImportOverlay } from '../features/write/DropImportOverlay';
+import { WritingStatsBar } from '../features/write/WritingStatsBar';
 import { WriteSectionItem } from '../features/write/WriteSectionItem';
+import { FindReplacePanel } from '../components/FindReplacePanel';
+import type { EditorSearchController } from '../components/SearchHighlightExtension';
+import type { ResolvedSmartTypographyPreset } from '../components/SmartTypographyExtension';
 
 export function WritePage() {
   const { projectId, docId } = useParams<{ projectId: string; docId?: string }>();
   const navigate = useNavigate();
-  const { t, settings: appSettings } = useI18n();
-  const { project, entities, blocks, entityUsage, blockUsage, loading, error, refreshAll } = useProjectSync(projectId);
+  const { t, settings: appSettings, updateSettings } = useI18n();
+  const { project, entities, blocks, footnotes, footnoteLocations, entityUsage, blockUsage, loading, error, refreshAll } = useProjectSync(projectId);
 
   const [docsMap, setDocsMap] = useState<Record<string, DocumentData>>({});
   const [docsLoaded, setDocsLoaded] = useState(false);
@@ -73,11 +90,9 @@ export function WritePage() {
     return 'card';
   });
   const [pendingInsertBlock, setPendingInsertBlock] = useState<{ id: string; nonce: number } | null>(null);
-  const [pendingInsertEntity, setPendingInsertEntity] = useState<{
-    entityId: string;
-    variantId?: string;
-    nonce: number;
-  } | null>(null);
+  const [pendingInsertEntity, setPendingInsertEntity] = useState<
+    (EntityInsertSpec & { nonce: number }) | null
+  >(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewNonce, setPreviewNonce] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(docId ?? null);
@@ -98,6 +113,22 @@ export function WritePage() {
   } | null>(null);
   const [splitOnDrop, setSplitOnDrop] = useState(false);
   const [importingDrop, setImportingDrop] = useState(false);
+  const [convertModalNode, setConvertModalNode] = useState<BinderNode | null>(null);
+  const [splitTriggerNonce, setSplitTriggerNonce] = useState(0);
+  const [focusTitleNodeId, setFocusTitleNodeId] = useState<string | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findScope, setFindScope] = useState<'doc' | 'manuscript'>('doc');
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const [findInitialQuery, setFindInitialQuery] = useState<string>('');
+  const [searchController, setSearchController] = useState<EditorSearchController | null>(null);
+  const pendingFindJumpRef = useRef<{
+    docId: string;
+    matchIndex: number;
+    query: string;
+    matchCase: boolean;
+    wholeWord: boolean;
+    regex: boolean;
+  } | null>(null);
 
   const saveTimers = useRef<Record<string, number>>({});
   const dirtyDocs = useRef<Set<string>>(new Set());
@@ -107,6 +138,8 @@ export function WritePage() {
   const docsMapRef = useRef(docsMap);
   docsMapRef.current = docsMap;
   const knownBlockIdsRef = useRef<Set<string>>(new Set());
+  const knownEntityIdsRef = useRef<Set<string>>(new Set());
+  const knownFootnoteIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     try {
@@ -143,6 +176,10 @@ export function WritePage() {
 
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
+  const footnoteNumberMap = useMemo(
+    () => new Map(footnoteLocations.map((loc) => [loc.footnoteId, loc.number])),
+    [footnoteLocations]
+  );
 
   const flatItems = useMemo(() => {
     if (!project) return [];
@@ -206,6 +243,38 @@ export function WritePage() {
   }, [blocks, loadDocs]);
 
   useEffect(() => {
+    const currentIds = new Set(entities.map((e) => e.id));
+    let anyRemoved = false;
+    for (const prevId of knownEntityIdsRef.current) {
+      if (!currentIds.has(prevId)) {
+        anyRemoved = true;
+        break;
+      }
+    }
+    knownEntityIdsRef.current = currentIds;
+    if (anyRemoved) {
+      void loadDocs();
+      setPreviewNonce((n) => n + 1);
+    }
+  }, [entities, loadDocs]);
+
+  useEffect(() => {
+    const currentIds = new Set(footnotes.map((f) => f.id));
+    let anyRemoved = false;
+    for (const prevId of knownFootnoteIdsRef.current) {
+      if (!currentIds.has(prevId)) {
+        anyRemoved = true;
+        break;
+      }
+    }
+    knownFootnoteIdsRef.current = currentIds;
+    if (anyRemoved) {
+      void loadDocs();
+      setPreviewNonce((n) => n + 1);
+    }
+  }, [footnotes, loadDocs]);
+
+  useEffect(() => {
     if (!projectId || !project) return;
     const tplId = project.settings.defaultTemplateId || 'kdp-paperback-6x9';
     api.getTemplate(tplId, projectId).then((res) => setActiveTemplate(res.template)).catch(() => {});
@@ -224,6 +293,36 @@ export function WritePage() {
       }, 60);
     }
   }, [docId]);
+
+  const activeDocData =
+    activeItem?.node.type === 'doc' ? docsMap[activeItem.node.id] ?? null : null;
+
+  const activeDocWords = useMemo(() => {
+    if (!activeDocData) return 0;
+    return countWordsSimple(tipTapToPreviewText(activeDocData.doc, entityMap));
+  }, [activeDocData, entityMap]);
+
+  const handleUpdateProjectGoals = async (goals: WritingGoals) => {
+    if (!projectId || !project) return;
+    await api.updateProject(projectId, {
+      settings: { ...project.settings, goals },
+    });
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+  };
+
+  const handleUpdateDocTarget = async (targetDocId: string, wordTarget: number | undefined) => {
+    if (!projectId) return;
+    await api.saveDoc(projectId, targetDocId, {
+      wordTarget: wordTarget ?? (null as unknown as undefined),
+    });
+    setDocsMap((prev) => {
+      const cur = prev[targetDocId];
+      if (!cur) return prev;
+      return { ...prev, [targetDocId]: { ...cur, wordTarget } };
+    });
+    broadcastLocalSync(projectId, 'doc');
+  };
 
   // Total manuscript word count
   const totalWords = useMemo(() => {
@@ -273,42 +372,60 @@ export function WritePage() {
     return () => root.removeEventListener('scroll', handleScroll);
   }, [viewMode, flatItems, effectiveActiveId]);
 
-  // Keyboard shortcuts: Cmd+K (Jump), Cmd+\ (Toggle Structure), Cmd+S (Flush Save)
+  const flushAllPendingSaves = useCallback(async () => {
+    if (!projectId) return;
+    const pending = Array.from(dirtyDocs.current);
+    if (pending.length === 0) return;
+    setSaveState('saving');
+    for (const dId of pending) {
+      if (saveTimers.current[dId]) {
+        window.clearTimeout(saveTimers.current[dId]);
+        delete saveTimers.current[dId];
+      }
+      const data = docsMapRef.current[dId];
+      if (data) {
+        await api.saveDoc(projectId, dId, { doc: data.doc });
+        dirtyDocs.current.delete(dId);
+      }
+    }
+    broadcastLocalSync(projectId, 'doc');
+    setSaveState('saved');
+    setPreviewNonce((n) => n + 1);
+  }, [projectId]);
+
+  const searchControllerRef = useRef<EditorSearchController | null>(null);
+  searchControllerRef.current = searchController;
+
+  const openFindPanel = useCallback((targetScope: 'doc' | 'manuscript') => {
+    const sel = searchControllerRef.current?.getSelectedText() || window.getSelection()?.toString().trim() || '';
+    if (sel && !sel.includes('\n') && sel.length <= 120) {
+      setFindInitialQuery(sel);
+    }
+    setFindScope(targetScope);
+    setFindOpen(true);
+    setFindFocusNonce((n) => n + 1);
+  }, []);
+
+  // Keyboard shortcuts: Cmd+K (Jump), Cmd+F / Cmd+Shift+F (Find), Cmd+\ (Toggle Structure), Cmd+S (Flush Save)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setJumpOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        openFindPanel(e.shiftKey ? 'manuscript' : 'doc');
       } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
         e.preventDefault();
         togglePanel('structure');
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (!projectId) return;
-        const pending = Array.from(dirtyDocs.current);
-        if (pending.length === 0) return;
-        void (async () => {
-          setSaveState('saving');
-          for (const dId of pending) {
-            if (saveTimers.current[dId]) {
-              window.clearTimeout(saveTimers.current[dId]);
-              delete saveTimers.current[dId];
-            }
-            const data = docsMapRef.current[dId];
-            if (data) {
-              await api.saveDoc(projectId, dId, { doc: data.doc });
-              dirtyDocs.current.delete(dId);
-            }
-          }
-          broadcastLocalSync(projectId, 'doc');
-          setSaveState('saved');
-          setPreviewNonce((n) => n + 1);
-        })();
+        void flushAllPendingSaves();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [projectId]);
+  }, [flushAllPendingSaves, openFindPanel]);
 
   const scheduleDocSave = (targetId: string, nextTipTap: TipTapNode) => {
     if (!projectId) return;
@@ -390,6 +507,7 @@ export function WritePage() {
     setPreviewNonce((n) => n + 1);
   };
 
+
   const handleTogglePageBreak = async (node: BinderNode, pageBreakBefore: boolean) => {
     if (!projectId) return;
     await api.updateNode(projectId, node.id, { pageBreakBefore });
@@ -398,6 +516,7 @@ export function WritePage() {
     setPreviewNonce((n) => n + 1);
   };
 
+
   const handleReorderBinder = async (nextBinder: BinderNode[]) => {
     if (!projectId) return;
     await api.replaceBinder(projectId, nextBinder);
@@ -405,6 +524,7 @@ export function WritePage() {
     await refreshAll();
     setPreviewNonce((n) => n + 1);
   };
+
 
   const handleReorderZones = async (nextZones: {
     frontMatter: BinderNode[];
@@ -418,6 +538,7 @@ export function WritePage() {
     setPreviewNonce((n) => n + 1);
   };
 
+
   const handleChangePageStart = async (node: BinderNode, pageStart: PageStartRule) => {
     if (!projectId) return;
     await api.updateNode(projectId, node.id, { pageStart, pageBreakBefore: pageStart === 'next' });
@@ -425,6 +546,7 @@ export function WritePage() {
     await refreshAll();
     setPreviewNonce((n) => n + 1);
   };
+
 
   const handleCreateZoneNode = async (
     zone: BookZone,
@@ -477,6 +599,7 @@ export function WritePage() {
     setPreviewNonce((n) => n + 1);
   };
 
+
   const handleApplyFrontPreset = async (presetId: 'classic-literary' | 'compact-novel' | 'nonfiction') => {
     if (!projectId) return;
     const updated = await api.applyFrontMatterPreset(projectId, presetId, true);
@@ -508,7 +631,7 @@ export function WritePage() {
     setPendingInsertBlock({ id: blockId, nonce: Date.now() });
   };
 
-  const handleInsertEntityIntoActive = (entityId: string, variantId?: string) => {
+  const handleInsertEntityIntoActive = (spec: EntityInsertSpec) => {
     const targetDocId = activeItem?.node.type === 'doc' ? activeItem.node.id : firstEditableId;
     if (!targetDocId) return;
     if (effectiveActiveId !== targetDocId) {
@@ -516,29 +639,41 @@ export function WritePage() {
     } else {
       setAutoFocusEditor(true);
     }
-    setPendingInsertEntity({ entityId, variantId, nonce: Date.now() });
+    setPendingInsertEntity({ ...spec, nonce: Date.now() });
   };
 
-  const handleAppendEntityToDoc = async (targetDocId: string, entityId: string, variantId?: string) => {
+  const handleAppendEntityToDoc = async (targetDocId: string, spec: EntityInsertSpec) => {
     if (!projectId) return;
-    const ent = entityMap.get(entityId);
+    const ent = entityMap.get(spec.entityId);
     const existing = docsMapRef.current[targetDocId] ?? (await api.getDoc(projectId, targetDocId)).doc;
-    const refNode: TipTapNode = {
-      type: 'entityRef',
-      attrs: { entityId, label: ent?.name ?? '@entity', ...(variantId ? { variantId } : {}) },
-    };
     const content = [...(existing.doc.content ?? [])];
-    if (content.length === 0) {
-      content.push({ type: 'paragraph', content: [refNode, { type: 'text', text: ' ' }] });
+    if (spec.insertImage) {
+      content.push({
+        type: 'entityImage',
+        attrs: { entityId: spec.entityId, size: 'medium', showCaption: true },
+      });
     } else {
-      const last = content[content.length - 1];
-      if (last.type === 'paragraph') {
-        content[content.length - 1] = {
-          ...last,
-          content: [...(last.content ?? []), { type: 'text', text: ' ' }, refNode, { type: 'text', text: ' ' }],
-        };
-      } else {
+      const attrs = ent
+        ? buildEntityRefAttrs(ent, spec)
+        : {
+            entityId: spec.entityId,
+            label: '@entity',
+            field: spec.field || 'name',
+            ...(spec.variantId ? { variantId: spec.variantId } : {}),
+          };
+      const refNode: TipTapNode = { type: 'entityRef', attrs };
+      if (content.length === 0) {
         content.push({ type: 'paragraph', content: [refNode, { type: 'text', text: ' ' }] });
+      } else {
+        const last = content[content.length - 1];
+        if (last.type === 'paragraph') {
+          content[content.length - 1] = {
+            ...last,
+            content: [...(last.content ?? []), { type: 'text', text: ' ' }, refNode, { type: 'text', text: ' ' }],
+          };
+        } else {
+          content.push({ type: 'paragraph', content: [refNode, { type: 'text', text: ' ' }] });
+        }
       }
     }
     await api.saveDoc(projectId, targetDocId, { doc: { type: 'doc', content } });
@@ -598,31 +733,129 @@ export function WritePage() {
     setPreviewNonce((n) => n + 1);
   };
 
-  const handleConvertNodeToBlock = async (node: BinderNode) => {
+
+  const handleMoveBlockToDoc = async (
+    sourceDocId: string,
+    targetDocId: string,
+    blockId: string,
+    occurrenceIndex: number,
+    displayMode?: string
+  ) => {
+    if (!projectId || sourceDocId === targetDocId) return;
+    const [srcExisting, tgtExisting] = await Promise.all([
+      docsMapRef.current[sourceDocId]
+        ? Promise.resolve(docsMapRef.current[sourceDocId])
+        : api.getDoc(projectId, sourceDocId).then((r) => r.doc),
+      docsMapRef.current[targetDocId]
+        ? Promise.resolve(docsMapRef.current[targetDocId])
+        : api.getDoc(projectId, targetDocId).then((r) => r.doc),
+    ]);
+
+    const { doc: nextSrc, removed } = removeSingleBlockRefFromTipTap(
+      srcExisting.doc,
+      blockId,
+      occurrenceIndex
+    );
+    if (!removed) return;
+
+    const tgtContent = [...(tgtExisting.doc.content ?? [])];
+    const isSingleEmpty =
+      tgtContent.length === 1 && tgtContent[0].type === 'paragraph' && !(tgtContent[0].content?.length);
+    const insertedNode: TipTapNode = {
+      type: 'blockRef',
+      attrs: { blockId, ...(displayMode ? { displayMode } : {}) },
+    };
+    const nextTgt: TipTapNode = {
+      type: 'doc',
+      content: isSingleEmpty ? [insertedNode] : [...tgtContent, insertedNode],
+    };
+
+    await Promise.all([
+      api.saveDoc(projectId, sourceDocId, { doc: nextSrc }),
+      api.saveDoc(projectId, targetDocId, { doc: nextTgt }),
+    ]);
+
+    dirtyDocs.current.delete(sourceDocId);
+    dirtyDocs.current.delete(targetDocId);
+    setDocsMap((prev) => ({
+      ...prev,
+      [sourceDocId]: { ...(prev[sourceDocId] ?? srcExisting), doc: nextSrc },
+      [targetDocId]: { ...(prev[targetDocId] ?? tgtExisting), doc: nextTgt },
+    }));
+    setDocVersions((prev) => ({
+      ...prev,
+      [sourceDocId]: (prev[sourceDocId] ?? 0) + 1,
+      [targetDocId]: (prev[targetDocId] ?? 0) + 1,
+    }));
+    broadcastLocalSync(projectId, 'doc');
+    await refreshAll();
+    setPreviewNonce((n) => n + 1);
+    scrollToAndActivate(targetDocId, false);
+  };
+
+  const handleConvertNodeToBlock = (node: BinderNode) => {
+    setConvertModalNode(node);
+  };
+
+  const handleSplitAtCursor = async (
+    targetDocId: string,
+    beforeDoc: TipTapNode,
+    afterDoc: TipTapNode
+  ) => {
     if (!projectId) return;
-    if (
-      !confirm(
-        `Move "${node.title}" out of the Manuscript Tree into Reusable Content Blocks and link it cleanly?`
-      )
-    ) {
-      return;
+    if (saveTimers.current[targetDocId]) {
+      window.clearTimeout(saveTimers.current[targetDocId]);
+      delete saveTimers.current[targetDocId];
     }
-    const res = await api.convertNodeToBlock(projectId, node.id, { replaceInPreviousDoc: true });
-    if (res.insertedIntoDocId) {
-      dirtyDocs.current.delete(res.insertedIntoDocId);
-      setDocVersions((prev) => ({
-        ...prev,
-        [res.insertedIntoDocId!]: (prev[res.insertedIntoDocId!] ?? 0) + 1,
-      }));
-    }
-    broadcastLocalSync(projectId, 'blocks');
+    const res = await api.splitNode(projectId, targetDocId, { beforeDoc, afterDoc });
+    dirtyDocs.current.delete(targetDocId);
+    setDocVersions((prev) => ({
+      ...prev,
+      [targetDocId]: (prev[targetDocId] ?? 0) + 1,
+      [res.newNode.id]: (prev[res.newNode.id] ?? 0) + 1,
+    }));
     broadcastLocalSync(projectId, 'project');
+    broadcastLocalSync(projectId, 'doc');
     await refreshAll();
     await loadDocs();
     setPreviewNonce((n) => n + 1);
-    if (res.insertedIntoDocId) {
-      setTimeout(() => scrollToAndActivate(res.insertedIntoDocId!, false), 60);
-    }
+    setSaveState('saved');
+    setFocusTitleNodeId(res.newNode.id);
+    setTimeout(() => scrollToAndActivate(res.newNode.id, false), 60);
+  };
+
+  const getNextMergeTarget = useCallback(
+    (nodeId: string): BinderNode | null => {
+      const idx = orderedDocIds.indexOf(nodeId);
+      if (idx < 0 || idx >= orderedDocIds.length - 1) return null;
+      const nextId = orderedDocIds[idx + 1];
+      return flatItems.find((f) => f.node.id === nextId)?.node ?? null;
+    },
+    [orderedDocIds, flatItems]
+  );
+
+  const handleMergeWithNext = async (node: BinderNode) => {
+    if (!projectId) return;
+    const nextNode = getNextMergeTarget(node.id);
+    if (!nextNode) return;
+    const ok = window.confirm(
+      `Merge "${nextNode.title}" into "${node.title}"?\n\n"${nextNode.title}" will be moved safely to Trash (reversible anytime).`
+    );
+    if (!ok) return;
+    await flushAllPendingSaves();
+    await api.mergeNodes(projectId, node.id, nextNode.id);
+    dirtyDocs.current.delete(node.id);
+    dirtyDocs.current.delete(nextNode.id);
+    setDocVersions((prev) => ({
+      ...prev,
+      [node.id]: (prev[node.id] ?? 0) + 1,
+    }));
+    broadcastLocalSync(projectId, 'project');
+    broadcastLocalSync(projectId, 'doc');
+    await refreshAll();
+    await loadDocs();
+    setPreviewNonce((n) => n + 1);
+    scrollToAndActivate(node.id, true);
   };
 
   const handleDropImport = useCallback(
@@ -819,6 +1052,14 @@ export function WritePage() {
             >
               <Users size={14} /> {t('write.entitiesPanel')} ({entities.length})
             </button>
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm ${dockState.footnotes !== 'hidden' ? 'active-pill' : ''}`}
+              onClick={() => togglePanel('footnotes')}
+              title={`Toggle Footnotes Panel — currently ${dockState.footnotes}`}
+            >
+              <MessageSquareQuote size={14} /> Footnotes ({footnotes.length})
+            </button>
           </div>
         }
         breadcrumb={
@@ -863,11 +1104,45 @@ export function WritePage() {
             </div>
             <button
               type="button"
+              className={`btn btn-sm ${appSettings.typewriterScroll ? 'btn-accent' : ''}`}
+              onClick={() => void updateSettings({ typewriterScroll: !appSettings.typewriterScroll })}
+              title="Typewriter Scroll — keep active typing line vertically centered"
+            >
+              <AlignCenterVertical size={13} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                const cur: AppTheme = appSettings.theme ?? 'light';
+                const next: AppTheme = cur === 'light' ? 'sepia' : cur === 'sepia' ? 'dark' : 'light';
+                void updateSettings({ theme: next });
+              }}
+              title={`Theme: ${appSettings.theme ?? 'light'} (click to cycle Light / Sepia / Dark)`}
+            >
+              {(appSettings.theme ?? 'light') === 'dark' ? (
+                <Moon size={13} />
+              ) : (appSettings.theme ?? 'light') === 'sepia' ? (
+                <BookOpen size={13} />
+              ) : (
+                <Sun size={13} />
+              )}
+            </button>
+            <button
+              type="button"
               className={`btn btn-sm ${previewOpen ? 'btn-accent' : ''}`}
               onClick={() => setPreviewOpen((v) => !v)}
               title="Toggle live real XeLaTeX PDF print preview split pane"
             >
               <BookOpen size={13} /> {t('write.pdfPreview')}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${findOpen ? 'btn-accent' : ''}`}
+              onClick={() => (findOpen ? setFindOpen(false) : openFindPanel('doc'))}
+              title="Find & Replace (⌘F section · ⌘⇧F manuscript)"
+            >
+              <Replace size={13} /> Find
             </button>
             <button type="button" className="btn btn-sm" onClick={() => setJumpOpen(true)} title="Cmd+K">
               <Search size={13} /> {t('write.jump')}
@@ -888,6 +1163,8 @@ export function WritePage() {
           project={project}
           entities={entities}
           blocks={blocks}
+          footnotes={footnotes}
+          footnoteLocations={footnoteLocations}
           entityUsage={entityUsage}
           blockUsage={blockUsage}
           effectiveActiveId={effectiveActiveId}
@@ -900,6 +1177,11 @@ export function WritePage() {
           onInsertInside={handleInsertInside}
           onCreateZoneNode={handleCreateZoneNode}
           onInsertItem={handleInsertItem}
+          onConvertToBlock={handleConvertNodeToBlock}
+          onSplitNode={() => setSplitTriggerNonce((n) => n + 1)}
+          canSplitNode={(n) => n.type === 'doc' && n.id === effectiveActiveId}
+          onMergeWithNext={(n) => void handleMergeWithNext(n)}
+          canMergeWithNext={(n) => Boolean(getNextMergeTarget(n.id))}
           onTrashNode={handleTrashNode}
           onApplyFrontPreset={handleApplyFrontPreset}
           onChangeRole={handleChangeRole}
@@ -989,6 +1271,8 @@ export function WritePage() {
                     entityMap={entityMap}
                     blocks={blocks}
                     blockMap={blockMap}
+                    footnotes={footnotes}
+                    footnoteNumberMap={footnoteNumberMap}
                     blockDisplayMode={blockDisplayMode}
                     blockUsage={blockUsage}
                     entityUsage={entityUsage}
@@ -996,6 +1280,19 @@ export function WritePage() {
                     pendingInsertBlock={pendingInsertBlock}
                     pendingInsertEntity={pendingInsertEntity}
                     editorFontFamily={appSettings.defaultEditorFont || project.settings.fontFamily}
+                    smartTypographyEnabled={
+                      project.settings.smartTypographyEnabled ?? appSettings.smartTypography !== false
+                    }
+                    smartTypographyPreset={(() => {
+                      const p = project.settings.smartTypographyPreset;
+                      if (p && p !== 'auto') return p;
+                      if (appSettings.language === 'de' || activeTemplate?.typography.language === 'de') {
+                        return 'de';
+                      }
+                      return 'en';
+                    })()}
+                    typewriterScroll={Boolean(appSettings.typewriterScroll)}
+                    scrollContainerRef={scrollContainerRef}
                     autoFocusEditor={autoFocusEditor}
                     canvasDropAfterId={canvasDropAfterId}
                     canvasDropDocId={canvasDropDocId}
@@ -1014,6 +1311,30 @@ export function WritePage() {
                     onChangePageStart={handleChangePageStart}
                     onTogglePageBreak={handleTogglePageBreak}
                     onConvertNodeToBlock={handleConvertNodeToBlock}
+                    onSplitAtCursor={handleSplitAtCursor}
+                    onTriggerSplit={() => setSplitTriggerNonce((n) => n + 1)}
+                    splitTriggerNonce={splitTriggerNonce}
+                    onRegisterSearchController={(ctrl) => {
+                      setSearchController(ctrl);
+                      if (ctrl && pendingFindJumpRef.current?.docId === ctrl.docId) {
+                        const pending = pendingFindJumpRef.current;
+                        pendingFindJumpRef.current = null;
+                        setTimeout(() => {
+                          ctrl.setHighlight({
+                            query: pending.query,
+                            matchCase: pending.matchCase,
+                            wholeWord: pending.wholeWord,
+                            regex: pending.regex,
+                            activeIndex: pending.matchIndex,
+                            scrollIntoView: true,
+                          });
+                        }, 40);
+                      }
+                    }}
+                    onMergeWithNext={(n) => void handleMergeWithNext(n)}
+                    canMergeWithNext={Boolean(getNextMergeTarget(node.id))}
+                    shouldFocusTitle={focusTitleNodeId === node.id}
+                    onClearFocusTitle={() => setFocusTitleNodeId(null)}
                     onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
                     onScrollToAndActivate={scrollToAndActivate}
                     onScheduleDocSave={scheduleDocSave}
@@ -1025,6 +1346,7 @@ export function WritePage() {
                     onAppendEntityToDoc={handleAppendEntityToDoc}
                     onAppendBlockToDoc={handleAppendBlockToDoc}
                     onRemoveBlockRefFromDoc={handleRemoveBlockRefFromDoc}
+                    onMoveBlockToDoc={handleMoveBlockToDoc}
                     onPendingDocDrop={(dId, dTitle, files) =>
                       setPendingDocDrop({ docId: dId, docTitle: dTitle, files })
                     }
@@ -1092,6 +1414,8 @@ export function WritePage() {
           project={project}
           entities={entities}
           blocks={blocks}
+          footnotes={footnotes}
+          footnoteLocations={footnoteLocations}
           entityUsage={entityUsage}
           blockUsage={blockUsage}
           effectiveActiveId={effectiveActiveId}
@@ -1104,6 +1428,11 @@ export function WritePage() {
           onInsertInside={handleInsertInside}
           onCreateZoneNode={handleCreateZoneNode}
           onInsertItem={handleInsertItem}
+          onConvertToBlock={handleConvertNodeToBlock}
+          onSplitNode={() => setSplitTriggerNonce((n) => n + 1)}
+          canSplitNode={(n) => n.type === 'doc' && n.id === effectiveActiveId}
+          onMergeWithNext={(n) => void handleMergeWithNext(n)}
+          canMergeWithNext={(n) => Boolean(getNextMergeTarget(n.id))}
           onTrashNode={handleTrashNode}
           onApplyFrontPreset={handleApplyFrontPreset}
           onChangeRole={handleChangeRole}
@@ -1141,7 +1470,60 @@ export function WritePage() {
           setHoverSnapSide={setHoverSnapSide}
           movePanel={movePanel}
         />
+
+        <FindReplacePanel
+          open={findOpen}
+          scope={findScope}
+          onChangeScope={setFindScope}
+          initialQuery={findInitialQuery}
+          focusNonce={findFocusNonce}
+          projectId={project.id}
+          activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : null}
+          activeDocTitle={activeItem?.node.type === 'doc' ? activeItem.node.title : undefined}
+          searchController={searchController}
+          onFlushSaves={flushAllPendingSaves}
+          onNavigateToDocMatch={(targetDocId, matchIndex, queryOpts) => {
+            if (searchControllerRef.current?.docId === targetDocId) {
+              searchControllerRef.current.setHighlight({
+                ...queryOpts,
+                activeIndex: matchIndex,
+                scrollIntoView: true,
+              });
+            } else {
+              pendingFindJumpRef.current = { docId: targetDocId, matchIndex, ...queryOpts };
+              scrollToAndActivate(targetDocId, true);
+            }
+          }}
+          onReplaceCompleted={async (affectedDocIds) => {
+            for (const dId of affectedDocIds) {
+              dirtyDocs.current.delete(dId);
+            }
+            setDocVersions((prev) => {
+              const next = { ...prev };
+              for (const dId of affectedDocIds) {
+                next[dId] = (next[dId] ?? 0) + 1;
+              }
+              return next;
+            });
+            await refreshAll();
+            await loadDocs();
+            setPreviewNonce((n) => n + 1);
+          }}
+          onClose={() => setFindOpen(false)}
+        />
       </div>
+
+      <WritingStatsBar
+        projectId={project.id}
+        project={project}
+        docsLoaded={docsLoaded}
+        activeDocData={activeDocData}
+        activeDocTitle={activeItem?.node.type === 'doc' ? activeItem.node.title : undefined}
+        activeDocWords={activeDocWords}
+        totalWords={totalWords}
+        onUpdateProjectGoals={handleUpdateProjectGoals}
+        onUpdateDocTarget={handleUpdateDocTarget}
+      />
 
       <QuickJumpModal
         projectId={project.id}
@@ -1186,6 +1568,35 @@ export function WritePage() {
           onDismiss={() => setImportReport(null)}
         />
       )}
+
+      {convertModalNode && (() => {
+        const convCtx = computeNodeConversionContext(project, convertModalNode);
+        return (
+          <ConvertToBlockModal
+            projectId={project.id}
+            node={convertModalNode}
+            hasPreviousDoc={convCtx.hasPreviousDoc}
+            parentTitle={convCtx.parentTitle}
+            isContinuation={convCtx.isContinuation}
+            onConverted={async (res) => {
+              if (res.insertedIntoDocId) {
+                dirtyDocs.current.delete(res.insertedIntoDocId);
+                setDocVersions((prev) => ({
+                  ...prev,
+                  [res.insertedIntoDocId!]: (prev[res.insertedIntoDocId!] ?? 0) + 1,
+                }));
+              }
+              await refreshAll();
+              await loadDocs();
+              setPreviewNonce((n) => n + 1);
+              if (res.insertedIntoDocId) {
+                setTimeout(() => scrollToAndActivate(res.insertedIntoDocId!, false), 60);
+              }
+            }}
+            onClose={() => setConvertModalNode(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

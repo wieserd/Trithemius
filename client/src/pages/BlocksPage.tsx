@@ -93,15 +93,23 @@ export function BlocksPage() {
 
   const handleSave = useCallback(async () => {
     if (!project || !selected || !docDraft) return;
-    const { block } = await api.updateBlock(project.id, selected.id, {
-      title: titleDraft,
-      folder: folderDraft.trim(),
-      doc: docDraft,
-    });
-    setSelected(block);
-    setStatusMsg(`Saved "${block.title}" — updated across ${blockUsage[block.id]?.count ?? 0} live call site(s).`);
-    broadcastLocalSync(project.id, 'blocks');
-    await refreshAll();
+    setPageNotice(null);
+    try {
+      const { block } = await api.updateBlock(project.id, selected.id, {
+        title: titleDraft,
+        folder: folderDraft.trim(),
+        doc: docDraft,
+      });
+      setSelected(block);
+      setStatusMsg(`Saved "${block.title}" — updated across ${blockUsage[block.id]?.count ?? 0} live call site(s).`);
+      broadcastLocalSync(project.id, 'blocks');
+      await refreshAll();
+    } catch (err) {
+      setPageNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to save block',
+      });
+    }
   }, [project, selected, docDraft, titleDraft, folderDraft, blockUsage, refreshAll]);
 
   const saveRef = useRef(handleSave);
@@ -148,14 +156,17 @@ export function BlocksPage() {
     setIoBusy(true);
     setPageNotice(null);
     try {
-      const { blob, fileName } = await api.exportBlocksJsonBlob(
+      const { blob, fileName, bundledDependencyCount } = await api.exportBlocksJsonBlob(
         project.id,
         blockId ? { blockId } : undefined
       );
       triggerBlobDownload(blob, fileName);
       setPageNotice({
         kind: 'ok',
-        text: `Exported ${blockId ? 'block' : `${blocks.length} block(s)`} to ${fileName}.`,
+        text:
+          blockId && bundledDependencyCount > 0
+            ? `Exported block (+ ${bundledDependencyCount} nested child block(s)) to ${fileName}.`
+            : `Exported ${blockId ? 'block' : `${blocks.length} block(s)`} to ${fileName}.`,
       });
     } catch (err) {
       setPageNotice({
@@ -594,31 +605,99 @@ export function BlocksPage() {
                   onChange={(json) => setDocDraft(json)}
                 />
 
-                {(selectedUsage?.locations?.length ?? 0) > 0 && (
-                  <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 8 }}>
-                      Called {selectedUsage!.count}× across {selectedUsage!.locations.length} document(s)
+                {selectedUsage &&
+                  ((selectedUsage.locations?.length ?? 0) > 0 ||
+                    (selectedUsage.parentBlocks?.length ?? 0) > 0 ||
+                    (selectedUsage.indirectLocations?.length ?? 0) > 0) && (
+                    <div
+                      style={{
+                        borderTop: '1px solid var(--border)',
+                        paddingTop: 12,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}
+                    >
+                      {selectedUsage.locations.length > 0 && (
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 8 }}>
+                            Called {selectedUsage.count}× total · directly in {selectedUsage.locations.length} document(s)
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {selectedUsage.locations.map((loc) => (
+                              <button
+                                key={loc.docId}
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() =>
+                                  openDedicatedWindow(
+                                    `/project/${project.id}/write/${loc.docId}`,
+                                    `trithemius-write-${project.id}`
+                                  )
+                                }
+                              >
+                                <ExternalLink size={12} /> {loc.path}
+                                {loc.count > 1 ? ` (${loc.count}×)` : ''}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(selectedUsage.parentBlocks?.length ?? 0) > 0 && (
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 8 }}>
+                            Nested inside blocks:
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {selectedUsage.parentBlocks!.map((pb) => {
+                              const parentBlk = blocks.find((b) => b.id === pb.blockId);
+                              return (
+                                <button
+                                  key={pb.blockId}
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={!parentBlk}
+                                  onClick={() => {
+                                    if (parentBlk) selectBlock(parentBlk);
+                                  }}
+                                >
+                                  {pb.title}
+                                  {pb.count > 1 ? ` (${pb.count}×)` : ''}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {(selectedUsage.indirectLocations?.length ?? 0) > 0 && (
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)', marginBottom: 8 }}>
+                            Also appears indirectly in manuscript:
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {selectedUsage.indirectLocations!.map((iloc) => (
+                              <button
+                                key={`${iloc.docId}-${iloc.viaBlockId}-${iloc.viaBlockTitle}`}
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() =>
+                                  openDedicatedWindow(
+                                    `/project/${project.id}/write/${iloc.docId}`,
+                                    `trithemius-write-${project.id}`
+                                  )
+                                }
+                              >
+                                <ExternalLink size={12} /> {iloc.path} · via {iloc.viaBlockTitle}
+                                {iloc.count > 1 ? ` (${iloc.count}×)` : ''}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                      {selectedUsage!.locations.map((loc) => (
-                        <button
-                          key={loc.docId}
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            openDedicatedWindow(
-                              `/project/${project.id}/write/${loc.docId}`,
-                              `trithemius-write-${project.id}`
-                            )
-                          }
-                        >
-                          <ExternalLink size={12} /> {loc.path}
-                          {loc.count > 1 ? ` (${loc.count}×)` : ''}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                  )}
               </>
             ) : (
               <div style={{ color: 'var(--ink-muted)', fontSize: 14 }}>

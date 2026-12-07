@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   ChevronDown,
   ChevronRight,
   ExternalLink,
   Folder,
   FolderOpen,
   GripVertical,
+  Image as ImageIcon,
   Plus,
   Search,
   Sparkles,
@@ -13,9 +15,13 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { api, openDedicatedWindow } from '../api';
-import { ContentBlock, Entity, EntityKind, UsageStat } from '../types';
+import { ContentBlock, Entity, EntityInsertSpec, EntityKind, UsageStat } from '../types';
 import { broadcastLocalSync } from '../hooks/useProjectSync';
-import { entityPortraitUrl, getMilestonesUpToDoc } from '../utils/entityHelpers';
+import {
+  entityPortraitUrl,
+  getInsertableEntityFields,
+  getMilestonesUpToDoc,
+} from '../utils/entityHelpers';
 
 interface EntitiesSidebarPanelProps {
   projectId: string;
@@ -25,7 +31,7 @@ interface EntitiesSidebarPanelProps {
   activeDocId?: string | null;
   orderedDocIds?: string[];
   dockSide: 'left' | 'right';
-  onInsertEntity: (entityId: string, variantId?: string) => void;
+  onInsertEntity: (spec: EntityInsertSpec) => void;
   onNavigateToDoc: (docId: string) => void;
   onRefresh: () => void | Promise<void>;
 }
@@ -52,6 +58,11 @@ export function EntitiesSidebarPanel({
   const [filterMode, setFilterMode] = useState<'all' | 'scene' | EntityKind>('all');
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
   const [expandedUsageId, setExpandedUsageId] = useState<string | null>(null);
+  const [expandedFieldsId, setExpandedFieldsId] = useState<string | null>(null);
+  const [uploadingEntityId, setUploadingEntityId] = useState<string | null>(null);
+  const [dragOverEntityId, setDragOverEntityId] = useState<string | null>(null);
+  const portraitTargetIdRef = useRef<string | null>(null);
+  const portraitInputRef = useRef<HTMLInputElement | null>(null);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [newKind, setNewKind] = useState<EntityKind>('character');
@@ -102,6 +113,17 @@ export function EntitiesSidebarPanel({
       else next.add(name);
       return next;
     });
+  };
+
+  const handleUploadPortraitFor = async (entityId: string, file: File) => {
+    setUploadingEntityId(entityId);
+    try {
+      await api.uploadEntityPortrait(projectId, entityId, file);
+      broadcastLocalSync(projectId, 'entities');
+      await onRefresh();
+    } finally {
+      setUploadingEntityId(null);
+    }
   };
 
   const handleQuickCreate = async (e: React.FormEvent) => {
@@ -278,6 +300,18 @@ export function EntitiesSidebarPanel({
             )}
           </div>
         )}
+        <input
+          ref={portraitInputRef}
+          type="file"
+          accept=".png,.jpg,.jpeg,.webp,.gif,image/*"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            const targetId = portraitTargetIdRef.current;
+            if (f && targetId) void handleUploadPortraitFor(targetId, f);
+          }}
+        />
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', paddingBottom: 16 }}>
@@ -306,11 +340,13 @@ export function EntitiesSidebarPanel({
                   const locations = usage?.locations ?? [];
                   const expanded = expandedUsageId === ent.id;
                   const portraitSrc = entityPortraitUrl(projectId, ent.portraitFile);
+                  const fieldsExpanded = expandedFieldsId === ent.id;
+                  const insertableFields = getInsertableEntityFields(ent).filter((f) => f.field !== 'name');
 
                   return (
                     <div
                       key={ent.id}
-                      className="blocks-sidebar-item"
+                      className={`blocks-sidebar-item ${dragOverEntityId === ent.id ? 'is-drag-over' : ''}`}
                       draggable
                       onDragStart={(e) => {
                         e.dataTransfer.setData(
@@ -319,6 +355,25 @@ export function EntitiesSidebarPanel({
                         );
                         e.dataTransfer.setData('text/plain', ent.name);
                         e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDragOver={(e) => {
+                        if (Array.from(e.dataTransfer.types).includes('Files')) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDragOverEntityId(ent.id);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverEntityId === ent.id) setDragOverEntityId(null);
+                      }}
+                      onDrop={(e) => {
+                        if (dragOverEntityId === ent.id) setDragOverEntityId(null);
+                        const file = e.dataTransfer.files?.[0];
+                        if (file && file.type.startsWith('image/')) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void handleUploadPortraitFor(ent.id, file);
+                        }
                       }}
                       onMouseEnter={(e) => {
                         const rect = e.currentTarget.getBoundingClientRect();
@@ -336,21 +391,38 @@ export function EntitiesSidebarPanel({
                       onMouseLeave={() => setHoverPreview(null)}
                     >
                       <div className="blocks-sidebar-row">
-                        <span className="blocks-sidebar-title" title={`${ent.name} (drag into text to insert)`}>
+                        <span className="blocks-sidebar-title" title={`${ent.name} (drag into text or drop an image to set portrait)`}>
                           <GripVertical size={11} style={{ opacity: 0.45, flexShrink: 0 }} />
-                          {portraitSrc ? (
-                            <img src={portraitSrc} alt={ent.name} className="entity-avatar is-xs" />
-                          ) : (
-                            <span
-                              style={{
-                                width: 8,
-                                height: 8,
-                                borderRadius: '50%',
-                                background: ent.color || '#2F5D8A',
-                                flexShrink: 0,
-                              }}
-                            />
-                          )}
+                          <button
+                            type="button"
+                            className="entity-avatar-dropzone"
+                            disabled={uploadingEntityId === ent.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              portraitTargetIdRef.current = ent.id;
+                              portraitInputRef.current?.click();
+                            }}
+                            title="Click or drop image to set/change portrait"
+                          >
+                            {portraitSrc ? (
+                              <img src={portraitSrc} alt={ent.name} className="entity-avatar is-xs" />
+                            ) : (
+                              <span
+                                style={{
+                                  width: 14,
+                                  height: 14,
+                                  borderRadius: '50%',
+                                  background: ent.color || '#2F5D8A',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  color: '#fff',
+                                }}
+                              >
+                                <Camera size={8} />
+                              </span>
+                            )}
+                          </button>
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{ent.name}</span>
                         </span>
 
@@ -376,23 +448,24 @@ export function EntitiesSidebarPanel({
                           type="button"
                           className="btn btn-sm"
                           style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
-                          onClick={() => onInsertEntity(ent.id)}
-                          title="Insert entity at cursor"
+                          onClick={() => onInsertEntity({ entityId: ent.id, field: 'name' })}
+                          title="Insert entity name at cursor"
                         >
                           <UserPlus size={11} /> Insert
                         </button>
-                        {(ent.variants ?? []).slice(0, 2).map((v) => (
+                        {insertableFields.length > 0 && (
                           <button
-                            key={v.id}
                             type="button"
-                            className="btn btn-ghost btn-sm"
+                            className={`btn btn-ghost btn-sm ${fieldsExpanded ? 'active-pill' : ''}`}
                             style={{ fontSize: 11, padding: '3px 6px' }}
-                            onClick={() => onInsertEntity(ent.id, v.id)}
-                            title={`Insert variant "${v.value}"`}
+                            onClick={() =>
+                              setExpandedFieldsId((prev) => (prev === ent.id ? null : ent.id))
+                            }
+                            title="Insert alias, pronoun, attribute, or portrait figure"
                           >
-                            {v.label || v.value}
+                            Fields {fieldsExpanded ? '▴' : '▾'}
                           </button>
-                        ))}
+                        )}
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
@@ -410,21 +483,73 @@ export function EntitiesSidebarPanel({
                         </button>
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
+                          className="btn btn-ghost btn-sm block-ref-remove-btn"
                           onClick={async () => {
-                            const note = count > 0 ? ` It is currently referenced ${count}×.` : '';
+                            const note =
+                              count > 0
+                                ? ` Its ${count} inline reference(s) will be converted to plain text and any portrait figure blocks removed.`
+                                : '';
                             if (!confirm(`Are you sure you want to delete "${ent.name}"?${note}`)) {
                               return;
                             }
-                            await api.deleteEntity(projectId, ent.id);
+                            const res = await api.deleteEntity(projectId, ent.id);
                             broadcastLocalSync(projectId, 'entities');
+                            if ((res.updatedDocIds?.length ?? 0) > 0) {
+                              broadcastLocalSync(projectId, 'doc');
+                              broadcastLocalSync(projectId, 'project');
+                            }
                             await onRefresh();
                           }}
-                          title="Delete entity"
+                          title="Delete entity (keeps plain text in manuscript)"
                         >
                           <Trash2 size={11} />
                         </button>
                       </div>
+
+                      {fieldsExpanded && insertableFields.length > 0 && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: 4,
+                            paddingTop: 5,
+                            marginTop: 4,
+                            borderTop: '1px dashed var(--border)',
+                          }}
+                        >
+                          {insertableFields.map((f) => (
+                            <button
+                              key={f.key}
+                              type="button"
+                              className="variant-pill"
+                              draggable
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                e.dataTransfer.setData(
+                                  'application/x-trithemius-entity',
+                                  JSON.stringify(f.spec)
+                                );
+                                e.dataTransfer.setData('text/plain', f.value);
+                                e.dataTransfer.effectAllowed = 'copy';
+                              }}
+                              onClick={() => onInsertEntity(f.spec)}
+                              title={`Insert ${f.category}: ${f.label} (${f.value})`}
+                            >
+                              {f.field === 'image' ? (
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                  <ImageIcon size={10} /> Portrait
+                                </span>
+                              ) : f.category === 'Attribute' ? (
+                                `${f.label}: ${f.value}`
+                              ) : f.category === 'Alias' ? (
+                                `Alias: ${f.value}`
+                              ) : (
+                                f.value
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
 
                       {expanded && (
                         <div className="blocks-sidebar-locs">

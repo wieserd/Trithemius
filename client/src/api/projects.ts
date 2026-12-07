@@ -4,12 +4,15 @@ import {
   BookZone,
   ContinuationSeparator,
   DocumentData,
+  FindProjectResponse,
   PageStartRule,
   ProjectMeta,
   ProjectSummary,
+  ReplaceProjectResponse,
   SearchHit,
   SectionRole,
   SpecialPageKind,
+  TipTapNode,
 } from '../types';
 import { apiJson, SystemFontsResponse } from './http';
 
@@ -77,6 +80,20 @@ export const projectsApi = {
     apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/nodes/${nodeId}/trash`, { method: 'POST' }),
   restoreNode: (id: string, nodeId: string) =>
     apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/nodes/${nodeId}/restore`, { method: 'POST' }),
+  splitNode: (
+    id: string,
+    nodeId: string,
+    body: { beforeDoc: TipTapNode; afterDoc: TipTapNode; newTitle?: string }
+  ) =>
+    apiJson<{ project: ProjectMeta; newNode: BinderNode; beforeDoc: DocumentData }>(
+      `/api/projects/${id}/nodes/${nodeId}/split`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  mergeNodes: (id: string, nodeId: string, targetDocId: string) =>
+    apiJson<{ project: ProjectMeta; mergedDoc: DocumentData }>(
+      `/api/projects/${id}/nodes/${nodeId}/merge`,
+      { method: 'POST', body: JSON.stringify({ targetDocId }) }
+    ),
   replaceBinder: (id: string, binder: BinderNode[]) =>
     apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/binder`, {
       method: 'PATCH',
@@ -114,4 +131,37 @@ export const projectsApi = {
     }),
   search: (id: string, q: string) =>
     apiJson<{ results: SearchHit[] }>(`/api/projects/${id}/search?q=${encodeURIComponent(q)}`),
+  findInProject: (
+    id: string,
+    body: {
+      query: string;
+      matchCase?: boolean;
+      wholeWord?: boolean;
+      regex?: boolean;
+      docId?: string;
+      includeBlocks?: boolean;
+    }
+  ) =>
+    apiJson<FindProjectResponse>(`/api/projects/${id}/find`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  replaceInProject: (
+    id: string,
+    body: {
+      query: string;
+      replacement: string;
+      matchCase?: boolean;
+      wholeWord?: boolean;
+      regex?: boolean;
+      docId?: string;
+      blockId?: string;
+      matchIndex?: number;
+      includeBlocks?: boolean;
+    }
+  ) =>
+    apiJson<ReplaceProjectResponse>(`/api/projects/${id}/replace`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };

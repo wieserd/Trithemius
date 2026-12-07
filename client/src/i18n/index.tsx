@@ -25,6 +25,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   editorFontSize: 'normal',
   defaultEditorFont: 'serif',
   defaultWriteView: 'continuous',
+  theme: 'light',
+  typewriterScroll: false,
+  smartTypography: true,
 };
 
 const STORAGE_KEY = 'trithemius-app-settings';
@@ -54,6 +57,9 @@ function readLocalSettings(): AppSettings {
           p.defaultEditorFont === 'sans' || p.defaultEditorFont === 'mono' ? p.defaultEditorFont : 'serif',
         defaultWriteView:
           p.defaultWriteView === 'single' || p.defaultWriteView === 'print' ? p.defaultWriteView : 'continuous',
+        theme: p.theme === 'sepia' || p.theme === 'dark' ? p.theme : 'light',
+        typewriterScroll: Boolean(p.typewriterScroll),
+        smartTypography: p.smartTypography !== false,
       };
     }
   } catch {
@@ -67,6 +73,7 @@ function applyRootAttributes(settings: AppSettings) {
   document.documentElement.lang = settings.language;
   document.documentElement.dataset.uiDensity = settings.uiDensity;
   document.documentElement.dataset.editorSize = settings.editorFontSize;
+  document.documentElement.dataset.theme = settings.theme ?? 'light';
 }
 
 interface AppSettingsContextValue {

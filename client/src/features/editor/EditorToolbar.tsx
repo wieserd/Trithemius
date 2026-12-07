@@ -1,19 +1,28 @@
+import { useEffect, useRef, useState } from 'react';
 import type { Editor as TipTapEditor } from '@tiptap/react';
 import {
   AtSign,
   Blocks,
   Bold,
+  Check,
   Code,
+  ExternalLink,
   Eye,
   Heading1,
   Heading2,
   Heading3,
   Italic,
+  Link2,
   List,
   ListOrdered,
+  MessageSquareQuote,
   Minus,
   Quote,
+  Redo2,
+  Strikethrough,
   Underline as UnderlineIcon,
+  Undo2,
+  Unlink,
 } from 'lucide-react';
 import { BlockDisplayMode } from '../../types';
 
@@ -26,6 +35,8 @@ interface EditorToolbarProps {
   onToggleSeamlessEntities: () => void;
   onOpenEntityPicker: () => void;
   onOpenBlockPicker: () => void;
+  onCreateFootnote?: () => void;
+  openLinkPopoverNonce?: number;
 }
 
 export function EditorToolbar({
@@ -37,9 +48,94 @@ export function EditorToolbar({
   onToggleSeamlessEntities,
   onOpenEntityPicker,
   onOpenBlockPicker,
+  onCreateFootnote,
+  openLinkPopoverNonce = 0,
 }: EditorToolbarProps) {
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkUrl, setLinkUrl] = useState('');
+  const linkWrapRef = useRef<HTMLDivElement | null>(null);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
+  const lastLinkNonce = useRef(0);
+
+  const openLinkEditor = () => {
+    const existingHref = String(editor.getAttributes('link')?.href ?? '');
+    setLinkUrl(existingHref);
+    setLinkOpen(true);
+    setTimeout(() => {
+      linkInputRef.current?.focus();
+      linkInputRef.current?.select();
+    }, 10);
+  };
+
+  useEffect(() => {
+    if (openLinkPopoverNonce > 0 && openLinkPopoverNonce !== lastLinkNonce.current) {
+      lastLinkNonce.current = openLinkPopoverNonce;
+      openLinkEditor();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openLinkPopoverNonce]);
+
+  useEffect(() => {
+    if (!linkOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (linkWrapRef.current && !linkWrapRef.current.contains(e.target as Node)) {
+        setLinkOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLinkOpen(false);
+        editor.chain().focus().run();
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [linkOpen, editor]);
+
+  const applyLink = () => {
+    const trimmed = linkUrl.trim();
+    if (!trimmed) {
+      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+      setLinkOpen(false);
+      return;
+    }
+    const normalized = /^(https?:\/\/|mailto:|#)/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    editor.chain().focus().extendMarkRange('link').setLink({ href: normalized }).run();
+    setLinkOpen(false);
+  };
+
+  const canUndo = editor.can().undo();
+  const canRedo = editor.can().redo();
+  const hasActiveLink = editor.isActive('link');
+  const activeHref = String(editor.getAttributes('link')?.href ?? '');
+
   return (
     <div className="editor-toolbar">
+      <button
+        type="button"
+        className="tool-btn"
+        disabled={!canUndo}
+        onClick={() => editor.chain().focus().undo().run()}
+        title="Undo (⌘Z)"
+      >
+        <Undo2 size={15} />
+      </button>
+      <button
+        type="button"
+        className="tool-btn"
+        disabled={!canRedo}
+        onClick={() => editor.chain().focus().redo().run()}
+        title="Redo (⌘⇧Z)"
+      >
+        <Redo2 size={15} />
+      </button>
+
+      <span className="toolbar-sep" />
+
       <button
         type="button"
         className={`tool-btn ${editor.isActive('heading', { level: 1 }) ? 'active' : ''}`}
@@ -91,6 +187,75 @@ export function EditorToolbar({
       >
         <UnderlineIcon size={15} />
       </button>
+      <button
+        type="button"
+        className={`tool-btn ${editor.isActive('strike') ? 'active' : ''}`}
+        onClick={() => editor.chain().focus().toggleStrike().run()}
+        title="Strikethrough"
+      >
+        <Strikethrough size={15} />
+      </button>
+
+      <div ref={linkWrapRef} className="toolbar-link-wrap">
+        <button
+          type="button"
+          className={`tool-btn ${hasActiveLink || linkOpen ? 'active' : ''}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => (linkOpen ? setLinkOpen(false) : openLinkEditor())}
+          title="Insert or Edit Link (⌘⇧K)"
+        >
+          <Link2 size={15} />
+        </button>
+        {linkOpen && (
+          <div className="link-popover" onMouseDown={(e) => e.stopPropagation()}>
+            <input
+              ref={linkInputRef}
+              type="url"
+              className="input link-popover-input"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              placeholder="https://example.com or mailto:..."
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  applyLink();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setLinkOpen(false);
+                  editor.chain().focus().run();
+                }
+              }}
+            />
+            <button type="button" className="btn btn-primary btn-sm" onClick={applyLink} title="Apply link">
+              <Check size={13} /> Apply
+            </button>
+            {activeHref && (
+              <a
+                href={activeHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-sm"
+                title="Open URL in browser"
+              >
+                <ExternalLink size={12} />
+              </a>
+            )}
+            {hasActiveLink && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  editor.chain().focus().extendMarkRange('link').unsetLink().run();
+                  setLinkOpen(false);
+                }}
+                title="Remove link"
+              >
+                <Unlink size={12} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       <span className="toolbar-sep" />
 
@@ -158,6 +323,17 @@ export function EditorToolbar({
           >
             <Blocks size={14} /> Block
           </button>
+          {onCreateFootnote && (
+            <button
+              type="button"
+              className="tool-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onCreateFootnote}
+              title="Attach Footnote (to selection or at cursor — or type /footnote)"
+            >
+              <MessageSquareQuote size={14} /> Footnote
+            </button>
+          )}
           {onChangeBlockDisplayMode && (
             <div className="segmented-control" title="Choose how embedded Content Blocks appear">
               <button

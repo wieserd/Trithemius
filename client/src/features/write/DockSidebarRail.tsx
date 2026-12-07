@@ -4,6 +4,9 @@ import {
   BookZone,
   ContentBlock,
   Entity,
+  EntityInsertSpec,
+  Footnote,
+  FootnoteLocation,
   PageStartRule,
   ProjectMeta,
   SectionRole,
@@ -14,6 +17,7 @@ import {
 import { StructureSidebar } from '../../components/StructureSidebar';
 import { BlocksSidebarPanel } from '../../components/BlocksSidebarPanel';
 import { EntitiesSidebarPanel } from '../../components/EntitiesSidebarPanel';
+import { FootnotesSidebarPanel } from '../../components/FootnotesSidebarPanel';
 import { InsertNodePayload } from '../../components/SectionActionMenu';
 import { DropImportPayload, isPanelDrag } from '../../utils/binderTree';
 import { DockSide, DockState, PanelKey } from './writeHelpers';
@@ -29,6 +33,8 @@ interface DockSidebarRailProps {
   project: ProjectMeta;
   entities: Entity[];
   blocks: ContentBlock[];
+  footnotes: Footnote[];
+  footnoteLocations: FootnoteLocation[];
   entityUsage: Record<string, UsageStat>;
   blockUsage: Record<string, UsageStat>;
   effectiveActiveId: string | null;
@@ -46,6 +52,11 @@ interface DockSidebarRailProps {
     pageStart: PageStartRule
   ) => Promise<void>;
   onInsertItem: (payload: InsertNodePayload) => Promise<void>;
+  onConvertToBlock?: (node: BinderNode) => void;
+  onSplitNode?: (node: BinderNode) => void;
+  canSplitNode?: (node: BinderNode) => boolean;
+  onMergeWithNext?: (node: BinderNode) => void;
+  canMergeWithNext?: (node: BinderNode) => boolean;
   onTrashNode: (node: BinderNode) => Promise<void>;
   onApplyFrontPreset: (presetId: 'classic-literary' | 'compact-novel' | 'nonfiction') => Promise<void>;
   onChangeRole: (node: BinderNode, role: SectionRole) => Promise<void>;
@@ -58,7 +69,7 @@ interface DockSidebarRailProps {
   }) => Promise<void>;
   onDropFiles: (payload: DropImportPayload) => Promise<void>;
   onInsertBlock: (blockId: string) => void;
-  onInsertEntity: (entityId: string, variantId?: string) => void;
+  onInsertEntity: (spec: EntityInsertSpec) => void;
   onNavigateToDoc: (docId: string) => void;
   onRefresh: () => Promise<void>;
 }
@@ -74,6 +85,8 @@ export function DockSidebarRail({
   project,
   entities,
   blocks,
+  footnotes,
+  footnoteLocations,
   entityUsage,
   blockUsage,
   effectiveActiveId,
@@ -86,6 +99,11 @@ export function DockSidebarRail({
   onInsertInside,
   onCreateZoneNode,
   onInsertItem,
+  onConvertToBlock,
+  onSplitNode,
+  canSplitNode,
+  onMergeWithNext,
+  canMergeWithNext,
   onTrashNode,
   onApplyFrontPreset,
   onChangeRole,
@@ -103,9 +121,11 @@ export function DockSidebarRail({
       ? 'Structure'
       : p === 'blocks'
       ? `Blocks (${blocks.length})`
-      : `Entities (${entities.length})`;
+      : p === 'entities'
+      ? `Entities (${entities.length})`
+      : `Footnotes (${footnotes.length})`;
 
-  const visiblePanels: PanelKey[] = (['structure', 'blocks', 'entities'] as PanelKey[]).filter(
+  const visiblePanels: PanelKey[] = (['structure', 'blocks', 'entities', 'footnotes'] as PanelKey[]).filter(
     (p) => dockState[p] === side
   );
   if (visiblePanels.length === 0) return null;
@@ -207,6 +227,11 @@ export function DockSidebarRail({
           onInsertInside={onInsertInside}
           onCreateZoneNode={onCreateZoneNode}
           onInsertItem={onInsertItem}
+          onConvertToBlock={onConvertToBlock}
+          onSplitNode={onSplitNode}
+          canSplitNode={canSplitNode}
+          onMergeWithNext={onMergeWithNext}
+          canMergeWithNext={canMergeWithNext}
           onTrashNode={onTrashNode}
           onApplyFrontPreset={onApplyFrontPreset}
           onChangeRole={onChangeRole}
@@ -227,7 +252,7 @@ export function DockSidebarRail({
           onNavigateToDoc={onNavigateToDoc}
           onRefresh={onRefresh}
         />
-      ) : (
+      ) : shownPanel === 'entities' ? (
         <EntitiesSidebarPanel
           projectId={project.id}
           entities={entities}
@@ -237,6 +262,16 @@ export function DockSidebarRail({
           orderedDocIds={orderedDocIds}
           dockSide={side}
           onInsertEntity={onInsertEntity}
+          onNavigateToDoc={onNavigateToDoc}
+          onRefresh={onRefresh}
+        />
+      ) : (
+        <FootnotesSidebarPanel
+          project={project}
+          footnotes={footnotes}
+          footnoteLocations={footnoteLocations}
+          entities={entities}
+          activeDocId={activeEditableDocId}
           onNavigateToDoc={onNavigateToDoc}
           onRefresh={onRefresh}
         />
@@ -281,7 +316,7 @@ export function DockSnapOverlay({
               draggingPanel) as PanelKey | null;
             setDraggingPanel(null);
             setHoverSnapSide(null);
-            if (panelKey === 'structure' || panelKey === 'blocks' || panelKey === 'entities') {
+            if (panelKey === 'structure' || panelKey === 'blocks' || panelKey === 'entities' || panelKey === 'footnotes') {
               e.preventDefault();
               movePanel(panelKey, edge);
             }
@@ -293,7 +328,9 @@ export function DockSnapOverlay({
               ? 'Structure'
               : draggingPanel === 'blocks'
               ? 'Blocks'
-              : 'Entities'}{' '}
+              : draggingPanel === 'entities'
+              ? 'Entities'
+              : 'Footnotes'}{' '}
             {edge}
           </span>
         </div>

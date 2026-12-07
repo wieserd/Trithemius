@@ -37,6 +37,7 @@ import {
   moveNodeAcrossZones,
 } from '../utils/bookStructure';
 import { PageStartPillSelect } from './SpecialPageCards';
+import { isAutoSpecialBinderNode } from './ConvertToBlockModal';
 import {
   AddSectionPopover,
   InsertNodePayload,
@@ -60,6 +61,11 @@ interface StructureSidebarProps {
   onInsertInside: (folderId: string | null, type: 'doc' | 'folder') => void;
   onCreateZoneNode?: (zone: BookZone, specialKind: SpecialPageKind, title: string, pageStart: PageStartRule) => void;
   onInsertItem?: (payload: InsertNodePayload) => void;
+  onConvertToBlock?: (node: BinderNode) => void;
+  onSplitNode?: (node: BinderNode) => void;
+  canSplitNode?: (node: BinderNode) => boolean;
+  onMergeWithNext?: (node: BinderNode) => void;
+  canMergeWithNext?: (node: BinderNode) => boolean;
   onTrashNode?: (node: BinderNode) => void;
   onApplyFrontPreset?: (presetId: 'classic-literary' | 'compact-novel' | 'nonfiction') => void;
   onChangeRole?: (node: BinderNode, role: SectionRole) => void;
@@ -100,6 +106,11 @@ export function StructureSidebar({
   onInsertInside,
   onCreateZoneNode,
   onInsertItem,
+  onConvertToBlock,
+  onSplitNode,
+  canSplitNode,
+  onMergeWithNext,
+  canMergeWithNext,
   onTrashNode,
   onApplyFrontPreset,
   onChangeRole,
@@ -754,6 +765,27 @@ export function StructureSidebar({
               afterNodeId: ctxMenu.node.id,
             });
           }}
+          onConvertToBlock={
+            onConvertToBlock && !isAutoSpecialBinderNode(ctxMenu.node)
+              ? () => onConvertToBlock(ctxMenu.node)
+              : undefined
+          }
+          onSplitAtCursor={
+            onSplitNode &&
+            ctxMenu.node.type === 'doc' &&
+            !isAutoSpecialBinderNode(ctxMenu.node) &&
+            (!canSplitNode || canSplitNode(ctxMenu.node))
+              ? () => onSplitNode(ctxMenu.node)
+              : undefined
+          }
+          onMergeWithNext={
+            onMergeWithNext &&
+            ctxMenu.node.type === 'doc' &&
+            !isAutoSpecialBinderNode(ctxMenu.node) &&
+            (!canMergeWithNext || canMergeWithNext(ctxMenu.node))
+              ? () => onMergeWithNext(ctxMenu.node)
+              : undefined
+          }
           onMoveToZone={
             project && onReorderZones
               ? (targetZone) => {

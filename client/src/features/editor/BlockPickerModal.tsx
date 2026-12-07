@@ -6,6 +6,7 @@ interface BlockPickerModalProps {
   newBlockFolder: string;
   onChangeNewBlockFolder: (value: string) => void;
   blocks: ContentBlock[];
+  disabledBlockIds?: Set<string>;
   blockUsage?: Record<string, UsageStat>;
   docId: string;
   onInsert: (blk: ContentBlock) => void;
@@ -19,6 +20,7 @@ export function BlockPickerModal({
   newBlockFolder,
   onChangeNewBlockFolder,
   blocks,
+  disabledBlockIds,
   blockUsage,
   docId,
   onInsert,
@@ -27,6 +29,7 @@ export function BlockPickerModal({
 }: BlockPickerModalProps) {
   const trimmed = query.trim();
   const hasExactMatch = blocks.some((b) => b.title.toLowerCase() === trimmed.toLowerCase());
+  const firstInsertable = blocks.find((b) => !disabledBlockIds?.has(b.id));
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -48,8 +51,8 @@ export function BlockPickerModal({
             onChange={(e) => onChangeQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose();
-              if (e.key === 'Enter' && blocks.length > 0) {
-                onInsert(blocks[0]);
+              if (e.key === 'Enter' && firstInsertable) {
+                onInsert(firstInsertable);
               }
             }}
           />
@@ -57,15 +60,20 @@ export function BlockPickerModal({
 
         <div style={{ maxHeight: 300, overflowY: 'auto' }}>
           {blocks.map((blk) => {
+            const isCycleBlocked = Boolean(disabledBlockIds?.has(blk.id));
             const usage = blockUsage?.[blk.id];
             const count = usage?.count ?? 0;
             const usedHere = Boolean(usage?.docIds.includes(docId));
             const locs = usage?.locations ?? [];
+            const indirectLocs = usage?.indirectLocations ?? [];
             return (
               <div
                 key={blk.id}
                 className="miller-item"
-                onClick={() => onInsert(blk)}
+                style={isCycleBlocked ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
+                onClick={() => {
+                  if (!isCycleBlocked) onInsert(blk);
+                }}
               >
                 <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -80,13 +88,29 @@ export function BlockPickerModal({
                       <span className="badge">Unused</span>
                     )}
                   </span>
-                  {locs.length > 0 && (
+                  {locs.length > 0 ? (
                     <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                       {locs.map((l) => `${l.path}${l.count > 1 ? ` (${l.count}×)` : ''}`).join(' · ')}
                     </span>
+                  ) : (
+                    indirectLocs.length > 0 && (
+                      <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                        {indirectLocs
+                          .map((l) => `${l.path} (via ${l.viaBlockTitle}${l.count > 1 ? ` · ${l.count}×` : ''})`)
+                          .join(' · ')}
+                      </span>
+                    )
                   )}
                 </span>
-                <span style={{ fontSize: 12, color: 'var(--ink-muted)', flexShrink: 0 }}>Insert</span>
+                <span
+                  style={{
+                    fontSize: 12,
+                    color: isCycleBlocked ? 'var(--danger)' : 'var(--ink-muted)',
+                    flexShrink: 0,
+                  }}
+                >
+                  {isCycleBlocked ? 'Would create cycle' : 'Insert'}
+                </span>
               </div>
             );
           })}

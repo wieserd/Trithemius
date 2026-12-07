@@ -5,13 +5,13 @@ import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import {
+  Blocks,
   Bold,
   Check,
   ExternalLink,
   Heading2,
   Italic,
   List,
-  ListOrdered,
   Quote,
   Underline as UnderlineIcon,
   X,
@@ -19,6 +19,8 @@ import {
 import { api } from '../api';
 import { ContentBlock, TipTapNode } from '../types';
 import { EntityRefExtension } from './EntityRefExtension';
+import { EntityImageExtension } from './EntityImageExtension';
+import { BlockRefExtension } from './BlockRefExtension';
 import { broadcastLocalSync } from '../hooks/useProjectSync';
 
 interface InlineBlockEditorProps {
@@ -39,10 +41,15 @@ export function InlineBlockEditor({
   onOpenWindow,
 }: InlineBlockEditorProps) {
   const [titleDraft, setTitleDraft] = useState(block.title);
-  const [folderDraft, setFolderDraft] = useState(block.folder ?? '');
   const [docDraft, setDocDraft] = useState<TipTapNode>(block.doc);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const savingRef = useRef(false);
+  const hasEditedDocRef = useRef(false);
+  const titleDraftRef = useRef(titleDraft);
+  titleDraftRef.current = titleDraft;
 
   const editor = useEditor({
     extensions: [
@@ -51,29 +58,45 @@ export function InlineBlockEditor({
       Link.configure({ openOnClick: false }),
       Placeholder.configure({ placeholder: 'Edit reusable content block…' }),
       EntityRefExtension,
+      EntityImageExtension,
+      BlockRefExtension,
     ],
     content: block.doc,
     onUpdate: ({ editor: ed }) => {
+      hasEditedDocRef.current = true;
       setDocDraft(ed.getJSON() as TipTapNode);
     },
   });
 
   const handleSave = useCallback(async () => {
-    if (saving) return;
+    if (savingRef.current) return;
+    const nextTitle = titleDraftRef.current.trim() || block.title;
+    if (!hasEditedDocRef.current && nextTitle === block.title) {
+      onCancel();
+      return;
+    }
+
+    savingRef.current = true;
     setSaving(true);
+    setSaveError(null);
     try {
       const currentJson = editor ? (editor.getJSON() as TipTapNode) : docDraft;
       await api.updateBlock(projectId, block.id, {
-        title: titleDraft.trim() || block.title,
-        folder: folderDraft.trim(),
+        title: nextTitle,
         doc: currentJson,
       });
       broadcastLocalSync(projectId, 'blocks');
       await onSaved();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save content block');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
-  }, [saving, editor, docDraft, projectId, block.id, block.title, titleDraft, folderDraft, onSaved]);
+  }, [editor, docDraft, projectId, block.id, block.title, onSaved, onCancel]);
+
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
 
   // Focus title or body when inline editing begins
   useEffect(() => {
@@ -92,13 +115,13 @@ export function InlineBlockEditor({
     }
   }, [focusTarget, editor]);
 
-  // Support Cmd+S / Ctrl+S while editing inline block
+  // Support Cmd+S / Ctrl+S and Esc while editing inline block
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         e.stopPropagation();
-        void handleSave();
+        void handleSaveRef.current();
       } else if (e.key === 'Escape') {
         e.stopPropagation();
         onCancel();
@@ -106,19 +129,32 @@ export function InlineBlockEditor({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [handleSave, onCancel]);
+  }, [onCancel]);
+
+  // Save and close edit mode automatically when clicking outside the block
+  useEffect(() => {
+    const onDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (containerRef.current?.contains(target)) return;
+      void handleSaveRef.current();
+    };
+    document.addEventListener('mousedown', onDocMouseDown, true);
+    return () => document.removeEventListener('mousedown', onDocMouseDown, true);
+  }, []);
 
   return (
     <div
+      ref={containerRef}
       className="inline-block-editor"
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
     >
       <div className="inline-block-header">
+        <Blocks size={12} style={{ color: 'var(--block-accent)', flexShrink: 0 }} />
         <input
           ref={titleInputRef}
-          className="input"
-          style={{ fontWeight: 600, fontSize: 13.5, padding: '4px 8px', flex: 1, minWidth: 140 }}
+          className="inline-block-title-input"
           value={titleDraft}
           onChange={(e) => setTitleDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -129,103 +165,107 @@ export function InlineBlockEditor({
           }}
           placeholder="Block title"
         />
-        <input
-          className="input"
-          style={{ fontSize: 12.5, padding: '4px 8px', width: 130 }}
-          value={folderDraft}
-          onChange={(e) => setFolderDraft(e.target.value)}
-          placeholder="Folder (optional)"
-        />
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+
+        {editor && (
+          <div className="inline-block-mini-tools">
+            <button
+              type="button"
+              className={`inline-block-icon-btn ${editor.isActive('bold') ? 'active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleBold().run()}
+              title="Bold"
+            >
+              <Bold size={12} />
+            </button>
+            <button
+              type="button"
+              className={`inline-block-icon-btn ${editor.isActive('italic') ? 'active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleItalic().run()}
+              title="Italic"
+            >
+              <Italic size={12} />
+            </button>
+            <button
+              type="button"
+              className={`inline-block-icon-btn ${editor.isActive('underline') ? 'active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleUnderline().run()}
+              title="Underline"
+            >
+              <UnderlineIcon size={12} />
+            </button>
+            <button
+              type="button"
+              className={`inline-block-icon-btn ${editor.isActive('heading', { level: 2 }) ? 'active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+              title="Heading"
+            >
+              <Heading2 size={12} />
+            </button>
+            <button
+              type="button"
+              className={`inline-block-icon-btn ${editor.isActive('blockquote') ? 'active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleBlockquote().run()}
+              title="Quote"
+            >
+              <Quote size={12} />
+            </button>
+            <button
+              type="button"
+              className={`inline-block-icon-btn ${editor.isActive('bulletList') ? 'active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleBulletList().run()}
+              title="Bullet List"
+            >
+              <List size={12} />
+            </button>
+          </div>
+        )}
+
+        <span className="inline-block-sep" />
+
+        <div className="inline-block-actions">
           <button
             type="button"
-            className="btn btn-accent btn-sm"
+            className="inline-block-icon-btn is-save"
             onClick={() => void handleSave()}
             disabled={saving}
-            title="Save block changes everywhere (⌘S / Ctrl+S)"
+            title="Save & close (⌘S or click outside)"
+            aria-label="Save and close block"
           >
-            <Check size={12} /> {saving ? 'Saving…' : 'Save (⌘S)'}
-          </button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel} title="Cancel inline edit">
-            <X size={12} /> Cancel
+            <Check size={13} />
           </button>
           {onOpenWindow && (
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
+              className="inline-block-icon-btn"
               onClick={onOpenWindow}
               title="Open in dedicated Blocks window"
+              aria-label="Open in dedicated Blocks window"
             >
               <ExternalLink size={12} />
             </button>
           )}
+          <button
+            type="button"
+            className="inline-block-icon-btn"
+            onClick={onCancel}
+            title="Discard changes (Esc)"
+            aria-label="Discard inline changes"
+          >
+            <X size={12} />
+          </button>
         </div>
       </div>
-
-      {editor && (
-        <div className="inline-block-toolbar">
-          <button
-            type="button"
-            className={`tool-btn ${editor.isActive('bold') ? 'active' : ''}`}
-            onClick={() => editor.chain().focus().toggleBold().run()}
-            title="Bold"
-          >
-            <Bold size={13} />
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${editor.isActive('italic') ? 'active' : ''}`}
-            onClick={() => editor.chain().focus().toggleItalic().run()}
-            title="Italic"
-          >
-            <Italic size={13} />
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${editor.isActive('underline') ? 'active' : ''}`}
-            onClick={() => editor.chain().focus().toggleUnderline().run()}
-            title="Underline"
-          >
-            <UnderlineIcon size={13} />
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${editor.isActive('heading', { level: 2 }) ? 'active' : ''}`}
-            onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-            title="Heading"
-          >
-            <Heading2 size={13} />
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${editor.isActive('blockquote') ? 'active' : ''}`}
-            onClick={() => editor.chain().focus().toggleBlockquote().run()}
-            title="Quote"
-          >
-            <Quote size={13} />
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${editor.isActive('bulletList') ? 'active' : ''}`}
-            onClick={() => editor.chain().focus().toggleBulletList().run()}
-            title="Bullet List"
-          >
-            <List size={13} />
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${editor.isActive('orderedList') ? 'active' : ''}`}
-            onClick={() => editor.chain().focus().toggleOrderedList().run()}
-            title="Ordered List"
-          >
-            <ListOrdered size={13} />
-          </button>
-        </div>
-      )}
 
       <div className="inline-block-canvas">
         <EditorContent editor={editor} />
       </div>
+
+      {saveError && <div className="inline-block-error">{saveError}</div>}
     </div>
   );
 }
