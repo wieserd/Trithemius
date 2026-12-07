@@ -21,11 +21,14 @@ import {
   Heading2,
   MessageSquarePlus,
   MessageSquareQuote,
+  Mic,
   Minus,
   Plus,
   Quote,
   Scissors,
+  Square,
   User,
+  X,
 } from 'lucide-react';
 import {
   BlockDisplayMode,
@@ -60,7 +63,16 @@ import {
   searchHighlightPluginKey,
 } from './SearchHighlightExtension';
 import { api, openDedicatedWindow } from '../api';
+import { useI18n } from '../i18n';
 import { broadcastLocalSync } from '../hooks/useProjectSync';
+import {
+  DictationLocale,
+  DictationSessionHandle,
+  insertDictatedTextIntoEditor,
+  isDictationSupported,
+  resolveDictationLocale,
+  startDictationSession,
+} from '../utils/dictation';
 import { buildEntityRefAttrs, resolveEntityLabel } from '../utils/entityHelpers';
 import { getCycleCreatingBlockIds } from '../utils/blockGraph';
 import { summarizeUniqueBlockTitle } from '../utils/blockTitleSummary';
@@ -127,6 +139,7 @@ interface EditorProps {
   fontFamily?: 'serif' | 'sans' | 'mono';
   smartTypographyEnabled?: boolean;
   smartTypographyPreset?: ResolvedSmartTypographyPreset;
+  preferredDictationLocale?: DictationLocale;
   typewriterScroll?: boolean;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   placeholder?: string;
@@ -218,12 +231,37 @@ export function Editor({
   fontFamily = 'serif',
   smartTypographyEnabled = true,
   smartTypographyPreset = 'en',
+  preferredDictationLocale,
   typewriterScroll = false,
   scrollContainerRef,
   placeholder = 'Start writing… (type / for commands, @ for entities)',
   autoFocus = false,
   onChange,
 }: EditorProps) {
+  const { settings: appSettings, updateSettings } = useI18n();
+  const dictationVisible = appSettings.dictationEnabled !== false && isDictationSupported();
+  const [dictationLocale, setDictationLocale] = useState<DictationLocale>(() =>
+    resolveDictationLocale(appSettings.dictationLanguage, appSettings.language, preferredDictationLocale)
+  );
+  const [dictationActive, setDictationActive] = useState(false);
+  const [dictationInterim, setDictationInterim] = useState('');
+  const [dictationLevel, setDictationLevel] = useState(0);
+  const [dictationOnDevice, setDictationOnDevice] = useState(false);
+  const [dictationError, setDictationError] = useState<string | null>(null);
+  const dictationSessionRef = useRef<DictationSessionHandle | null>(null);
+  const dictationActiveRef = useRef(false);
+  dictationActiveRef.current = dictationActive;
+  const dictationVisibleRef = useRef(false);
+  dictationVisibleRef.current = dictationVisible;
+  const toggleDictationRef = useRef<() => void>(() => {});
+  const stopDictationRef = useRef<() => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    setDictationLocale(
+      resolveDictationLocale(appSettings.dictationLanguage, appSettings.language, preferredDictationLocale)
+    );
+  }, [appSettings.dictationLanguage, appSettings.language, preferredDictationLocale]);
+
   const [seamlessEntities, setSeamlessEntities] = useState(false);
   const [pickerMode, setPickerMode] = useState<'entity' | 'block' | null>(null);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -426,8 +464,18 @@ export function Editor({
         icon: <Scissors size={14} />,
       });
     }
+    if (dictationVisible) {
+      list.push({
+        id: 'dictate',
+        command: '/dictate',
+        title: 'Dictate (Voice to Text)',
+        description: 'Start native Speech-to-Text dictation (DE / EN · ⌘⇧D)',
+        keywords: ['dictate', 'speech', 'voice', 'mic', 'diktieren', 'sprache'],
+        icon: <Mic size={14} />,
+      });
+    }
     return list;
-  }, [allowBlockInsertion, onSplitAtCursor]);
+  }, [allowBlockInsertion, onSplitAtCursor, dictationVisible]);
 
   const filteredSlashCommands = useMemo(() => {
     if (!slashMenu || slashMenu.mode !== 'commands') return [];
@@ -663,6 +711,23 @@ export function Editor({
         if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
           event.preventDefault();
           setLinkPopoverNonce((n) => n + 1);
+          return true;
+        }
+
+        if (
+          dictationVisibleRef.current &&
+          (event.metaKey || event.ctrlKey) &&
+          event.shiftKey &&
+          event.key.toLowerCase() === 'd'
+        ) {
+          event.preventDefault();
+          toggleDictationRef.current();
+          return true;
+        }
+
+        if (event.key === 'Escape' && dictationActiveRef.current) {
+          event.preventDefault();
+          void stopDictationRef.current();
           return true;
         }
 
@@ -1064,6 +1129,10 @@ export function Editor({
       }
       case 'split': {
         await performSplitAtCursor(editor);
+        break;
+      }
+      case 'dictate': {
+        toggleDictationRef.current();
         break;
       }
     }
@@ -1676,6 +1745,103 @@ export function Editor({
     setAutoEditFootnoteId((prev) => (prev === id ? null : prev));
   }, []);
 
+  const stopDictation = useCallback(async () => {
+    const sess = dictationSessionRef.current;
+    dictationSessionRef.current = null;
+    if (sess) {
+      try {
+        await sess.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
+    setDictationActive(false);
+    setDictationInterim('');
+    setDictationLevel(0);
+  }, []);
+  stopDictationRef.current = stopDictation;
+
+  const startDictation = useCallback(
+    async (localeOverride?: DictationLocale) => {
+      if (!editor || editor.isDestroyed) return;
+      const targetLocale = localeOverride ?? dictationLocale;
+      await stopDictation();
+      setDictationError(null);
+      setDictationInterim('');
+      setDictationLevel(0);
+      editor.commands.focus();
+
+      try {
+        const session = await startDictationSession(
+          { locale: targetLocale, preferOnDevice: true },
+          (ev) => {
+            switch (ev.phase) {
+              case 'started':
+                setDictationActive(true);
+                setDictationOnDevice(Boolean(ev.onDevice));
+                break;
+              case 'level':
+                setDictationLevel(typeof ev.level === 'number' ? ev.level : 0);
+                break;
+              case 'partial':
+                setDictationInterim(ev.text ?? '');
+                if (typeof ev.onDevice === 'boolean') setDictationOnDevice(ev.onDevice);
+                break;
+              case 'final':
+                setDictationInterim('');
+                if (ev.text && !editor.isDestroyed) {
+                  insertDictatedTextIntoEditor(editor, ev.text);
+                }
+                break;
+              case 'error':
+                setDictationError(ev.error || 'Dictation error.');
+                setDictationInterim('');
+                break;
+              case 'stopped':
+                dictationSessionRef.current = null;
+                setDictationActive(false);
+                setDictationInterim('');
+                setDictationLevel(0);
+                break;
+            }
+          }
+        );
+        dictationSessionRef.current = session;
+      } catch (err) {
+        dictationSessionRef.current = null;
+        setDictationActive(false);
+        setDictationError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [editor, dictationLocale, stopDictation]
+  );
+
+  const toggleDictation = useCallback(() => {
+    if (dictationActiveRef.current) {
+      void stopDictation();
+    } else {
+      void startDictation();
+    }
+  }, [startDictation, stopDictation]);
+  toggleDictationRef.current = toggleDictation;
+
+  const handleChangeDictationLocale = useCallback(
+    (nextLocale: DictationLocale) => {
+      setDictationLocale(nextLocale);
+      void updateSettings({ dictationLanguage: nextLocale });
+      if (dictationActiveRef.current) {
+        void startDictation(nextLocale);
+      }
+    },
+    [startDictation, updateSettings]
+  );
+
+  useEffect(() => {
+    return () => {
+      void stopDictation();
+    };
+  }, [docId, stopDictation]);
+
   if (!editor) return null;
 
   return (
@@ -1750,7 +1916,58 @@ export function Editor({
         onCreateFootnote={allowBlockInsertion ? () => void createFootnoteAtSelection() : undefined}
         onCreateComment={allowBlockInsertion ? () => void createCommentAtSelection() : undefined}
         openLinkPopoverNonce={linkPopoverNonce}
+        dictationVisible={dictationVisible}
+        dictationActive={dictationActive}
+        dictationLocale={dictationLocale}
+        onToggleDictation={toggleDictation}
+        onChangeDictationLocale={handleChangeDictationLocale}
       />
+
+      {(dictationActive || dictationError) && (
+        <div className={`dictation-live-bar ${dictationError ? 'is-error' : ''}`}>
+          {dictationError ? (
+            <>
+              <span className="dictation-error-text">{dictationError}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setDictationError(null)}
+                title="Dismiss"
+              >
+                <X size={12} />
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="dictation-dot" aria-hidden="true" />
+              <span className="dictation-level-meter" aria-hidden="true">
+                <span
+                  className="dictation-level-fill"
+                  style={{ transform: `scaleX(${Math.max(0.08, Math.min(1, dictationLevel)).toFixed(2)})` }}
+                />
+              </span>
+              <span className="badge">
+                {dictationLocale === 'de-DE' ? 'DE' : dictationLocale === 'en-GB' ? 'EN-UK' : 'EN-US'}
+              </span>
+              {dictationOnDevice && <span className="dictation-offline-pill">Offline</span>}
+              <span className="dictation-interim-text">
+                {dictationInterim ||
+                  (dictationLocale === 'de-DE'
+                    ? 'Sprich jetzt… (Esc zum Beenden)'
+                    : 'Listening — speak now… (Esc to stop)')}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void stopDictation()}
+              >
+                <Square size={11} /> Stop
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       <div
         onClick={(e) => {

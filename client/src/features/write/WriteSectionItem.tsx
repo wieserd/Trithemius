@@ -31,6 +31,7 @@ import { useI18n } from '../../i18n';
 import { Editor } from '../../components/Editor';
 import type { EditorSearchController } from '../../components/SearchHighlightExtension';
 import type { ResolvedSmartTypographyPreset } from '../../components/SmartTypographyExtension';
+import type { DictationLocale } from '../../utils/dictation';
 import { StaticDocView } from '../../components/StaticDocView';
 import {
   AutoEntitySectionCard,
@@ -83,6 +84,7 @@ interface WriteSectionItemProps {
   editorFontFamily?: 'serif' | 'sans' | 'mono';
   smartTypographyEnabled?: boolean;
   smartTypographyPreset?: ResolvedSmartTypographyPreset;
+  preferredDictationLocale?: DictationLocale;
   typewriterScroll?: boolean;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   autoFocusEditor: boolean;
@@ -161,6 +163,7 @@ export function WriteSectionItem({
   editorFontFamily,
   smartTypographyEnabled = true,
   smartTypographyPreset = 'en',
+  preferredDictationLocale,
   typewriterScroll = false,
   scrollContainerRef,
   autoFocusEditor,
@@ -412,6 +415,7 @@ export function WriteSectionItem({
             fontFamily={editorFontFamily}
             smartTypographyEnabled={smartTypographyEnabled}
             smartTypographyPreset={smartTypographyPreset}
+            preferredDictationLocale={preferredDictationLocale}
             typewriterScroll={typewriterScroll}
             scrollContainerRef={scrollContainerRef}
             autoFocus={autoFocusEditor}
@@ -769,6 +773,7 @@ export function WriteSectionItem({
             fontFamily={editorFontFamily}
             smartTypographyEnabled={smartTypographyEnabled}
             smartTypographyPreset={smartTypographyPreset}
+            preferredDictationLocale={preferredDictationLocale}
             typewriterScroll={typewriterScroll}
             scrollContainerRef={scrollContainerRef}
             autoFocus={autoFocusEditor}

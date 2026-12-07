@@ -88,6 +88,14 @@ Dock **Inspector** in either sidebar rail (right by default) for three section-a
 
 ---
 
+## Speech-to-Text Dictation (German & English)
+
+- **Enabled by Default:** Click **Dictate** in the editor toolbar, press `⌘⇧D`, or run `/dictate` to dictate prose directly at your cursor (can be toggled off anytime in **App Settings**).
+- **Native macOS Recognition:** Uses Apple `SFSpeechRecognizer` + `AVAudioEngine` with automatic punctuation and on-device offline recognition when supported by your Mac.
+- **Languages:** Supports **Deutsch (`de-DE`)**, **English US (`en-US`)**, and **English UK (`en-GB`)** — auto-selected from your UI/book language or switched live right from the toolbar.
+
+---
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -96,7 +104,8 @@ Dock **Inspector** in either sidebar rail (right by default) for three section-a
 | `⌘F` / `Ctrl+F` | Find & Replace in current section |
 | `⌘⇧F` / `Ctrl+Shift+F` | Find & Replace across whole manuscript |
 | `⌘⇧K` / `Ctrl+Shift+K` | Insert or edit hyperlink |
+| `⌘⇧D` / `Ctrl+Shift+D` | Toggle Speech-to-Text Dictation (`Esc` to stop) |
 | `⌘\` / `Ctrl+\` | Toggle Structure sidebar panel |
 | `⌘S` / `Ctrl+S` | Flush pending saves immediately |
 | `@` | Open Character / Entity picker |
-| `/` | Open Slash Commands (`/block`, `/block.name`, `/footnote`, `/comment`, `/split`, …) |
+| `/` | Open Slash Commands (`/block`, `/block.name`, `/footnote`, `/comment`, `/dictate`, `/split`, …) |

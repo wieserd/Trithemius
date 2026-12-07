@@ -71,6 +71,19 @@ declare global {
       pickPaths: (opts?: { allowDirectories?: boolean; multiple?: boolean }) => Promise<string[]>;
       openInBrowser?: () => void;
       revealFolder?: (kind: 'projects' | 'addons' | 'templates') => void;
+      startDictation?: (opts: { locale: 'de-DE' | 'en-US' | 'en-GB'; preferOnDevice?: boolean }) => Promise<{
+        ok: boolean;
+        sessionId?: string;
+        locale?: string;
+        onDevice?: boolean;
+        error?: string;
+      }>;
+      stopDictation?: () => Promise<{ ok: boolean }>;
+      getDictationCapabilities?: () => Promise<{
+        supported: boolean;
+        native: boolean;
+        locales: Array<{ code: string; available: boolean; onDevice: boolean }>;
+      }>;
     };
   }
 }

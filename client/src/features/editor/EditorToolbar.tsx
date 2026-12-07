@@ -25,15 +25,18 @@ import {
   ListOrdered,
   MessageSquarePlus,
   MessageSquareQuote,
+  Mic,
   Minus,
   Quote,
   Redo2,
+  Square,
   Strikethrough,
   Underline as UnderlineIcon,
   Undo2,
   Unlink,
 } from 'lucide-react';
 import { BlockDisplayMode } from '../../types';
+import type { DictationLocale } from '../../utils/dictation';
 
 interface EditorToolbarProps {
   editor: TipTapEditor;
@@ -47,6 +50,11 @@ interface EditorToolbarProps {
   onCreateFootnote?: () => void;
   onCreateComment?: () => void;
   openLinkPopoverNonce?: number;
+  dictationVisible?: boolean;
+  dictationActive?: boolean;
+  dictationLocale?: DictationLocale;
+  onToggleDictation?: () => void;
+  onChangeDictationLocale?: (locale: DictationLocale) => void;
 }
 
 export function EditorToolbar({
@@ -61,6 +69,11 @@ export function EditorToolbar({
   onCreateFootnote,
   onCreateComment,
   openLinkPopoverNonce = 0,
+  dictationVisible = false,
+  dictationActive = false,
+  dictationLocale = 'en-US',
+  onToggleDictation,
+  onChangeDictationLocale,
 }: EditorToolbarProps) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
@@ -355,6 +368,43 @@ export function EditorToolbar({
             >
               <MessageSquarePlus size={14} /> Comment
             </button>
+          )}
+          {dictationVisible && onToggleDictation && (
+            <>
+              <span className="toolbar-sep" />
+              <div className="dictation-toolbar-group">
+                <button
+                  type="button"
+                  className={`tool-btn dictation-tool-btn ${dictationActive ? 'is-listening' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={onToggleDictation}
+                  title="Dictate Speech-to-Text (⌘⇧D · DE / EN)"
+                >
+                  {dictationActive ? (
+                    <>
+                      <Square size={12} /> Stop
+                    </>
+                  ) : (
+                    <>
+                      <Mic size={14} /> Dictate
+                    </>
+                  )}
+                </button>
+                {onChangeDictationLocale && (
+                  <select
+                    className="dictation-locale-select"
+                    aria-label="Dictation language"
+                    value={dictationLocale}
+                    onChange={(e) => onChangeDictationLocale(e.target.value as DictationLocale)}
+                    title="Dictation language (German / English US / English UK)"
+                  >
+                    <option value="de-DE">DE</option>
+                    <option value="en-US">EN-US</option>
+                    <option value="en-GB">EN-UK</option>
+                  </select>
+                )}
+              </div>
+            </>
           )}
           {onChangeBlockDisplayMode && (
             <div className="segmented-control" title="Choose how embedded Content Blocks appear">

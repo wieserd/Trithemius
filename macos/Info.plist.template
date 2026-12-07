@@ -33,6 +33,10 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Trithemius uses the microphone to dictate text directly into your manuscript.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Trithemius uses macOS Speech Recognition to transcribe your voice into your manuscript (German and English).</string>
     <key>TrithemiusCorePath</key>
     <string>__TRITHEMIUS_CORE_PATH__</string>
 </dict>

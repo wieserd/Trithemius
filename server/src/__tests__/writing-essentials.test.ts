@@ -758,3 +758,58 @@ test('31. Section Inspector Metadata: synopsis, notes, draft status & wordTarget
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('32. AppSettings Speech-to-Text dictationEnabled defaults to true and dictationLanguage persists & normalizes', async () => {
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // 1. Defaults (note: Test 28 mutated other settings, so reset via PATCH first or check initial defaults directly if fresh)
+    const { getDefaultAppSettings, normalizeAppSettings } = await import('../storage/appSettingsStore.js');
+    const defaults = getDefaultAppSettings();
+    assert.equal(defaults.dictationEnabled, true);
+    assert.equal(defaults.dictationLanguage, 'auto');
+
+    // Normalize invalid locale safely back to 'auto'
+    const normalizedInvalid = normalizeAppSettings({
+      dictationEnabled: true,
+      dictationLanguage: 'fr-FR' as never,
+    });
+    assert.equal(normalizedInvalid.dictationLanguage, 'auto');
+
+    // 2. Round-trip via GET & PATCH /api/app-settings
+    const initialRes = await fetch(`${baseUrl}/api/app-settings`);
+    assert.equal(initialRes.status, 200);
+    const initialJson = (await initialRes.json()) as {
+      settings: { dictationEnabled: boolean; dictationLanguage: string };
+    };
+    assert.equal(typeof initialJson.settings.dictationEnabled, 'boolean');
+    assert.equal(initialJson.settings.dictationLanguage, 'auto');
+
+    const patchDeRes = await fetch(`${baseUrl}/api/app-settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dictationEnabled: false, dictationLanguage: 'de-DE' }),
+    });
+    assert.equal(patchDeRes.status, 200);
+    const afterDe = (await patchDeRes.json()) as {
+      settings: { dictationEnabled: boolean; dictationLanguage: string };
+    };
+    assert.equal(afterDe.settings.dictationEnabled, false);
+    assert.equal(afterDe.settings.dictationLanguage, 'de-DE');
+
+    // Switch back on with en-GB and confirm GET persists
+    const patchGbRes = await fetch(`${baseUrl}/api/app-settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dictationEnabled: true, dictationLanguage: 'en-GB' }),
+    });
+    assert.equal(patchGbRes.status, 200);
+
+    const getAgain = (await (await fetch(`${baseUrl}/api/app-settings`)).json()) as {
+      settings: { dictationEnabled: boolean; dictationLanguage: string };
+    };
+    assert.equal(getAgain.settings.dictationEnabled, true);
+    assert.equal(getAgain.settings.dictationLanguage, 'en-GB');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

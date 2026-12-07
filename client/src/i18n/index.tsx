@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   typewriterScroll: false,
   smartTypography: true,
+  dictationEnabled: true,
+  dictationLanguage: 'auto',
 };
 
 const STORAGE_KEY = 'trithemius-app-settings';
@@ -68,6 +70,13 @@ function readLocalSettings(): AppSettings {
         theme: p.theme === 'sepia' || p.theme === 'dark' ? p.theme : 'light',
         typewriterScroll: Boolean(p.typewriterScroll),
         smartTypography: p.smartTypography !== false,
+        dictationEnabled: p.dictationEnabled !== false,
+        dictationLanguage:
+          p.dictationLanguage === 'de-DE' ||
+          p.dictationLanguage === 'en-US' ||
+          p.dictationLanguage === 'en-GB'
+            ? p.dictationLanguage
+            : 'auto',
       };
     }
   } catch {

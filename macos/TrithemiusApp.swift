@@ -9,6 +9,300 @@
 import Cocoa
 import WebKit
 import Darwin
+import Speech
+import AVFoundation
+
+final class DictationManager: NSObject {
+    private let audioEngine = AVAudioEngine()
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var speechRecognizer: SFSpeechRecognizer?
+    private weak var activeWebView: WKWebView?
+    private var currentLocaleId: String = "en-US"
+    private var preferOnDevice: Bool = true
+    private var sessionId: String = ""
+    private var isListening: Bool = false
+    private var lastSegmentText: String = ""
+    private var levelTick: Int = 0
+
+    func capabilities() -> [String: Any] {
+        let supportedCodes = ["de-DE", "en-US", "en-GB"]
+        let locales: [[String: Any]] = supportedCodes.map { code in
+            let rec = SFSpeechRecognizer(locale: Locale(identifier: code))
+            return [
+                "code": code,
+                "available": rec?.isAvailable ?? false,
+                "onDevice": rec?.supportsOnDeviceRecognition ?? false,
+            ]
+        }
+        return [
+            "supported": true,
+            "native": true,
+            "locales": locales,
+        ]
+    }
+
+    func start(
+        localeId: String,
+        preferOnDevice: Bool,
+        webView: WKWebView?,
+        completion: @escaping ([String: Any]) -> Void
+    ) {
+        stop(commit: false)
+        let targetLocale = ["de-DE", "en-US", "en-GB"].contains(localeId) ? localeId : "en-US"
+
+        SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard authStatus == .authorized else {
+                    completion([
+                        "ok": false,
+                        "error": "Speech Recognition permission denied. Enable Trithemius in System Settings → Privacy & Security → Speech Recognition.",
+                    ])
+                    return
+                }
+
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        guard granted else {
+                            completion([
+                                "ok": false,
+                                "error": "Microphone permission denied. Enable Trithemius in System Settings → Privacy & Security → Microphone.",
+                            ])
+                            return
+                        }
+
+                        self.activeWebView = webView
+                        self.currentLocaleId = targetLocale
+                        self.preferOnDevice = preferOnDevice
+                        self.isListening = true
+                        self.sessionId = UUID().uuidString
+                        self.beginRecognitionSegment(isRestart: false, completion: completion)
+                    }
+                }
+            }
+        }
+    }
+
+    private func teardownAudioAndTask() {
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+        recognitionRequest = nil
+        recognitionTask = nil
+    }
+
+    private func beginRecognitionSegment(isRestart: Bool, completion: (([String: Any]) -> Void)?) {
+        guard isListening else { return }
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: currentLocaleId)), recognizer.isAvailable else {
+            let msg = "Speech recognizer for \(currentLocaleId) is not available on this Mac."
+            isListening = false
+            sessionId = ""
+            emit(["phase": "error", "error": msg])
+            completion?(["ok": false, "error": msg])
+            return
+        }
+
+        teardownAudioAndTask()
+        speechRecognizer = recognizer
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.taskHint = .dictation
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
+        let useOnDevice = preferOnDevice && recognizer.supportsOnDeviceRecognition
+        request.requiresOnDeviceRecognition = useOnDevice
+        recognitionRequest = request
+        lastSegmentText = ""
+        levelTick = 0
+
+        let activeSession = self.sessionId
+        let inputNode = audioEngine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 && format.channelCount > 0 else {
+            let msg = "No active audio input / microphone detected."
+            isListening = false
+            sessionId = ""
+            emit(["phase": "error", "error": msg, "sessionId": activeSession])
+            completion?(["ok": false, "error": msg])
+            return
+        }
+
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            guard let self = self else { return }
+            self.recognitionRequest?.append(buffer)
+            self.levelTick += 1
+            if self.levelTick % 5 == 0, let ch = buffer.floatChannelData?[0] {
+                let count = Int(buffer.frameLength)
+                if count > 0 {
+                    var sum: Float = 0
+                    for i in 0..<count {
+                        let s = ch[i]
+                        sum += s * s
+                    }
+                    let rms = sqrt(sum / Float(count))
+                    let scaled = min(1.0, Double(rms) * 8.0)
+                    DispatchQueue.main.async {
+                        guard self.isListening && self.sessionId == activeSession else { return }
+                        self.emit(["phase": "level", "level": scaled, "sessionId": activeSession])
+                    }
+                }
+            }
+        }
+
+        do {
+            audioEngine.prepare()
+            try audioEngine.start()
+        } catch {
+            teardownAudioAndTask()
+            let msg = "Unable to start microphone audio engine: \(error.localizedDescription)"
+            isListening = false
+            sessionId = ""
+            emit(["phase": "error", "error": msg, "sessionId": activeSession])
+            completion?(["ok": false, "error": msg])
+            return
+        }
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self = self, self.isListening, self.sessionId == activeSession else { return }
+
+                if let result = result {
+                    let text = result.bestTranscription.formattedString
+                    self.lastSegmentText = text
+                    if result.isFinal {
+                        self.emit([
+                            "phase": "final",
+                            "text": text,
+                            "sessionId": activeSession,
+                            "locale": self.currentLocaleId,
+                            "onDevice": useOnDevice,
+                        ])
+                        self.lastSegmentText = ""
+                        if self.isListening {
+                            self.teardownAudioAndTask()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                                guard let self = self, self.isListening, self.sessionId == activeSession else { return }
+                                self.beginRecognitionSegment(isRestart: true, completion: nil)
+                            }
+                        }
+                        return
+                    } else {
+                        self.emit([
+                            "phase": "partial",
+                            "text": text,
+                            "sessionId": activeSession,
+                            "locale": self.currentLocaleId,
+                            "onDevice": useOnDevice,
+                        ])
+                    }
+                }
+
+                if let err = error {
+                    let nsErr = err as NSError
+                    let pending = self.lastSegmentText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !pending.isEmpty {
+                        self.emit([
+                            "phase": "final",
+                            "text": pending,
+                            "sessionId": activeSession,
+                            "locale": self.currentLocaleId,
+                            "onDevice": useOnDevice,
+                        ])
+                        self.lastSegmentText = ""
+                    }
+
+                    // Benign silence/segment-boundary codes while still listening: restart seamlessly
+                    let benignCodes = [1110, 203, 216, 301]
+                    if benignCodes.contains(nsErr.code) && self.isListening {
+                        self.teardownAudioAndTask()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                            guard let self = self, self.isListening, self.sessionId == activeSession else { return }
+                            self.beginRecognitionSegment(isRestart: true, completion: nil)
+                        }
+                        return
+                    }
+
+                    self.isListening = false
+                    self.sessionId = ""
+                    self.teardownAudioAndTask()
+                    self.emit([
+                        "phase": "error",
+                        "error": err.localizedDescription,
+                        "sessionId": activeSession,
+                    ])
+                    self.emit([
+                        "phase": "stopped",
+                        "sessionId": activeSession,
+                    ])
+                }
+            }
+        }
+
+        if !isRestart {
+            emit([
+                "phase": "started",
+                "sessionId": activeSession,
+                "locale": currentLocaleId,
+                "onDevice": useOnDevice,
+            ])
+            completion?([
+                "ok": true,
+                "sessionId": activeSession,
+                "locale": currentLocaleId,
+                "onDevice": useOnDevice,
+            ])
+        }
+    }
+
+    func stop(commit: Bool) {
+        let wasListening = isListening
+        let prevSession = sessionId
+        let pendingText = lastSegmentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevLocale = currentLocaleId
+
+        isListening = false
+        sessionId = ""
+        lastSegmentText = ""
+        teardownAudioAndTask()
+
+        if wasListening {
+            if commit && !pendingText.isEmpty {
+                emit([
+                    "phase": "final",
+                    "text": pendingText,
+                    "sessionId": prevSession,
+                    "locale": prevLocale,
+                ])
+            }
+            emit([
+                "phase": "stopped",
+                "sessionId": prevSession,
+            ])
+        }
+    }
+
+    func stopIfMatches(webView: WKWebView) {
+        if activeWebView === webView {
+            stop(commit: false)
+        }
+    }
+
+    private func emit(_ payload: [String: Any]) {
+        guard let webView = activeWebView,
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async {
+            webView.evaluateJavaScript("window.__trithemiusDictationEvent && window.__trithemiusDictationEvent(\(json));", completionHandler: nil)
+        }
+    }
+}
 
 final class TrithemiusWebView: WKWebView {
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
@@ -242,6 +536,7 @@ final class TrithemiusWindowController: NSObject, WKUIDelegate, WKNavigationDele
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     private var windows: [TrithemiusWindowController] = []
     private var settingsWindowController: TrithemiusWindowController?
+    private let dictationManager = DictationManager()
     private var serverProcess: Process?
     private var serverStdinPipe: Pipe?
     private var serverURL: URL?
@@ -292,6 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        dictationManager.stop(commit: false)
         serverStdinPipe?.fileHandleForWriting.closeFile()
         serverStdinPipe = nil
         if let proc = serverProcess, proc.isRunning {
@@ -329,10 +625,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             isNativeMacApp: true,
             pickPaths: function(opts) { return callNative('pickPaths', opts || {}); },
             openInBrowser: function() { return callNative('openInBrowser', {}); },
-            revealFolder: function(kind) { return callNative('revealFolder', { kind: kind || 'addons' }); }
+            revealFolder: function(kind) { return callNative('revealFolder', { kind: kind || 'addons' }); },
+            startDictation: function(opts) { return callNative('dictationStart', opts || {}); },
+            stopDictation: function() { return callNative('dictationStop', {}); },
+            getDictationCapabilities: function() { return callNative('dictationCapabilities', {}); }
           };
           window.__trithemiusNativeDrag = function(phase, detail) {
             window.dispatchEvent(new CustomEvent('trithemius-native-drag', { detail: Object.assign({ phase: phase }, detail || {}) }));
+          };
+          window.__trithemiusDictationEvent = function(detail) {
+            window.dispatchEvent(new CustomEvent('trithemius-dictation', { detail: detail || {} }));
           };
         })();
         """
@@ -350,6 +652,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func unregisterWindow(_ wc: TrithemiusWindowController) {
+        dictationManager.stopIfMatches(webView: wc.webView)
         windows.removeAll { $0 === wc }
     }
 
@@ -398,6 +701,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let kind = (args["kind"] as? String) ?? "addons"
             revealSubfolder(named: kind)
             resolveJS(webView: message.webView, reqId: reqId, result: true)
+
+        case "dictationCapabilities":
+            resolveJS(webView: message.webView, reqId: reqId, result: dictationManager.capabilities())
+
+        case "dictationStart":
+            let localeId = (args["locale"] as? String) ?? "en-US"
+            let preferOnDevice = (args["preferOnDevice"] as? Bool) ?? true
+            dictationManager.start(localeId: localeId, preferOnDevice: preferOnDevice, webView: message.webView) { [weak self, weak webView = message.webView] res in
+                self?.resolveJS(webView: webView, reqId: reqId, result: res)
+            }
+
+        case "dictationStop":
+            dictationManager.stop(commit: true)
+            resolveJS(webView: message.webView, reqId: reqId, result: ["ok": true])
 
         default:
             resolveJS(webView: message.webView, reqId: reqId, result: nil)

@@ -8,6 +8,7 @@
 
 export type UiLanguage = 'en' | 'de' | 'es' | 'it' | 'ru';
 export type AppTheme = 'light' | 'sepia' | 'dark';
+export type DictationLanguage = 'auto' | 'de-DE' | 'en-US' | 'en-GB';
 
 export interface AppSettings {
   language: UiLanguage;
@@ -18,6 +19,8 @@ export interface AppSettings {
   theme?: AppTheme;
   typewriterScroll?: boolean;
   smartTypography?: boolean;
+  dictationEnabled?: boolean;
+  dictationLanguage?: DictationLanguage;
 }
 
 export interface ImportReport {

@@ -1439,6 +1439,9 @@ export function WritePage() {
                       }
                       return 'en';
                     })()}
+                    preferredDictationLocale={
+                      activeTemplate?.typography.language === 'de' ? 'de-DE' : undefined
+                    }
                     typewriterScroll={Boolean(appSettings.typewriterScroll)}
                     scrollContainerRef={scrollContainerRef}
                     autoFocusEditor={autoFocusEditor}

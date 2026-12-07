@@ -31,6 +31,8 @@ swiftc -O -swift-version 5 \
 swiftc -O -swift-version 5 \
   -framework Cocoa \
   -framework WebKit \
+  -framework Speech \
+  -framework AVFoundation \
   -o "$MACOS_DIR/Trithemius" \
   "$ROOT_DIR/macos/TrithemiusApp.swift"
 

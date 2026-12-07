@@ -9,7 +9,7 @@
 import { FolderOpen, Globe, Settings2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { UI_LANGUAGES, useI18n } from '../i18n';
-import { AppSettings, AppTheme } from '../types';
+import { AppSettings, AppTheme, DictationLanguage } from '../types';
 
 export function AppSettingsPage() {
   const { settings, setLanguage, updateSettings, t } = useI18n();
@@ -136,6 +136,22 @@ export function AppSettingsPage() {
                 <option value="dark">Dark (Night Drafting)</option>
               </select>
             </div>
+
+            <div>
+              <label className="entity-popover-label">Dictation Language</label>
+              <select
+                className="select"
+                value={settings.dictationLanguage ?? 'auto'}
+                onChange={(e) =>
+                  void updateSettings({ dictationLanguage: e.target.value as DictationLanguage })
+                }
+              >
+                <option value="auto">Auto (follows UI / book language)</option>
+                <option value="de-DE">Deutsch (de-DE)</option>
+                <option value="en-US">English — US (en-US)</option>
+                <option value="en-GB">English — UK (en-GB)</option>
+              </select>
+            </div>
           </div>
 
           <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', paddingTop: 4 }}>
@@ -154,6 +170,14 @@ export function AppSettingsPage() {
                 onChange={(e) => void updateSettings({ smartTypography: e.target.checked })}
               />
               Smart Typography (curly quotes, dashes &amp; ellipsis)
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={settings.dictationEnabled !== false}
+                onChange={(e) => void updateSettings({ dictationEnabled: e.target.checked })}
+              />
+              Speech-to-Text Dictation (⌘⇧D — German &amp; English)
             </label>
           </div>
         </section>
