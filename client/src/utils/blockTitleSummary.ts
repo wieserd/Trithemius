@@ -1,3 +1,11 @@
+/*
+ * Trithemius is a free writing app created by Daniel Wieser and shared under MIT license
+ * Get the latest version: https://github.com/wieserd/Trithemius
+ *
+ * Named after Johannes Trithemius (1462–1516), Benedictine abbot, Renaissance humanist,
+ * and famed magus of hidden writing whose Steganographia and Polygraphia helped found modern cryptography.
+ */
+
 const EN_STOPWORDS = new Set([
   'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from',
   'is', 'are', 'was', 'were', 'be', 'been', 'being', 'that', 'this', 'these', 'those', 'it', 'its',

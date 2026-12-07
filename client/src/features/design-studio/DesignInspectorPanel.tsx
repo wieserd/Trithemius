@@ -1,3 +1,11 @@
+/*
+ * Trithemius is a free writing app created by Daniel Wieser and shared under MIT license
+ * Get the latest version: https://github.com/wieserd/Trithemius
+ *
+ * Named after Johannes Trithemius (1462–1516), Benedictine abbot, Renaissance humanist,
+ * and famed magus of hidden writing whose Steganographia and Polygraphia helped found modern cryptography.
+ */
+
 import { AlignJustify, BookOpen, Code2, Eye, Palette, RotateCcw, Sparkles, Type } from 'lucide-react';
 import { FontSelect } from '../../components/FontSelect';
 import { HtmlDesignEditor } from '../../components/HtmlDesignEditor';

@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# Trithemius is a free writing app created by Daniel Wieser and shared under MIT license
+# Get the latest version: https://github.com/wieserd/Trithemius
+#
+# Named after Johannes Trithemius (1462–1516), Benedictine abbot, Renaissance humanist,
+# and famed magus of hidden writing whose Steganographia and Polygraphia helped found modern cryptography.
+
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
