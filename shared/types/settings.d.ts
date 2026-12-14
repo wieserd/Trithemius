@@ -21,6 +21,7 @@ export interface AppSettings {
   smartTypography?: boolean;
   dictationEnabled?: boolean;
   dictationLanguage?: DictationLanguage;
+  editingStudioEnabled?: boolean;
 }
 
 export interface ImportReport {

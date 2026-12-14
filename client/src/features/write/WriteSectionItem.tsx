@@ -6,8 +6,8 @@
  * and famed magus of hidden writing whose Steganographia and Polygraphia helped found modern cryptography.
  */
 
-import { useEffect, useRef } from 'react';
-import { GitMerge, Plus, Scissors } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Blocks, GitMerge, MoreHorizontal, Plus, Scissors, Type } from 'lucide-react';
 import { openDedicatedWindow } from '../../api';
 import {
   BinderNode,
@@ -30,6 +30,8 @@ import {
 import { useI18n } from '../../i18n';
 import { Editor } from '../../components/Editor';
 import type { EditorSearchController } from '../../components/SearchHighlightExtension';
+import type { EditorEditingController } from '../../components/RevisionMarkExtension';
+import type { ProseLensConfig, ResolvedProseLang } from '../../utils/proseAnalyzer';
 import type { ResolvedSmartTypographyPreset } from '../../components/SmartTypographyExtension';
 import type { DictationLocale } from '../../utils/dictation';
 import { StaticDocView } from '../../components/StaticDocView';
@@ -102,9 +104,16 @@ interface WriteSectionItemProps {
   onTogglePageBreak: (node: BinderNode, pageBreakBefore: boolean) => Promise<void>;
   onConvertNodeToBlock: (node: BinderNode) => void;
   onSplitAtCursor: (docId: string, beforeDoc: TipTapNode, afterDoc: TipTapNode) => Promise<void>;
-  onTriggerSplit?: () => void;
-  splitTriggerNonce?: number;
+  onTriggerSplit?: (docId: string) => void;
+  splitRequest?: { docId: string; nonce: number } | null;
+  onConsumeSplitRequest?: () => void;
+  showFormattingBar?: boolean;
+  onToggleFormattingBar?: () => void;
+  onSetShowFormattingBar?: (open: boolean) => void;
   onRegisterSearchController?: (ctrl: EditorSearchController | null) => void;
+  trackChangesEnabled?: boolean;
+  proseLensState?: { enabled: boolean; lang: ResolvedProseLang; lens: ProseLensConfig };
+  onRegisterEditingController?: (ctrl: EditorEditingController | null) => void;
   onMergeWithNext?: (node: BinderNode) => void;
   canMergeWithNext?: boolean;
   shouldFocusTitle?: boolean;
@@ -182,8 +191,15 @@ export function WriteSectionItem({
   onConvertNodeToBlock,
   onSplitAtCursor,
   onTriggerSplit,
-  splitTriggerNonce = 0,
+  splitRequest = null,
+  onConsumeSplitRequest,
+  showFormattingBar = false,
+  onToggleFormattingBar,
+  onSetShowFormattingBar,
   onRegisterSearchController,
+  trackChangesEnabled = false,
+  proseLensState,
+  onRegisterEditingController,
   onMergeWithNext,
   canMergeWithNext = false,
   shouldFocusTitle = false,
@@ -204,6 +220,114 @@ export function WriteSectionItem({
 }: WriteSectionItemProps) {
   const { t } = useI18n();
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionsMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [actionsMenuOpen]);
+
+  const roleTooltip = (role: ResolvedSectionRole): string => {
+    switch (role) {
+      case 'part':
+        return 'Top-level book division (Part)';
+      case 'chapter':
+        return 'Starts a new chapter in print & e-book export';
+      case 'continuation':
+        return 'Continues the current chapter without a heading';
+      case 'frontmatter':
+        return 'Unnumbered section in Front or Back Matter';
+      default:
+        return 'Standard numbered or titled manuscript section';
+    }
+  };
+
+  const renderSectionActions = (includeFormattingToggle: boolean) => (
+    <div
+      className="section-actions-wrap"
+      ref={actionsMenuRef}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {includeFormattingToggle && isActive && onToggleFormattingBar && (
+        <button
+          type="button"
+          className={`inline-role-select section-format-pill ${showFormattingBar ? 'is-active' : ''}`}
+          title={showFormattingBar ? 'Hide formatting toolbar' : 'Show formatting toolbar'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onToggleFormattingBar}
+        >
+          <Type size={11} /> Format
+        </button>
+      )}
+      <div className="section-menu-anchor">
+        <button
+          type="button"
+          className="inline-role-select section-more-btn"
+          aria-label="Section actions"
+          title="Section actions (Split, Merge, Convert to Block)"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setActionsMenuOpen((v) => !v)}
+        >
+          <MoreHorizontal size={13} />
+        </button>
+        {actionsMenuOpen && (
+          <div className="section-actions-popover" role="menu">
+            {isActive && onTriggerSplit && (
+              <button
+                type="button"
+                className="section-actions-item"
+                role="menuitem"
+                onClick={() => {
+                  setActionsMenuOpen(false);
+                  onTriggerSplit(node.id);
+                }}
+              >
+                <Scissors size={13} /> Split Section at Cursor
+              </button>
+            )}
+            {canMergeWithNext && onMergeWithNext && (
+              <button
+                type="button"
+                className="section-actions-item"
+                role="menuitem"
+                onClick={() => {
+                  setActionsMenuOpen(false);
+                  onMergeWithNext(node);
+                }}
+              >
+                <GitMerge size={13} /> Merge with Next Section
+              </button>
+            )}
+            <button
+              type="button"
+              className="section-actions-item"
+              role="menuitem"
+              onClick={() => {
+                setActionsMenuOpen(false);
+                onConvertNodeToBlock(node);
+              }}
+            >
+              <Blocks size={13} /> Convert to Reusable Block…
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
   useEffect(() => {
     if (shouldFocusTitle && titleInputRef.current) {
@@ -382,6 +506,7 @@ export function WriteSectionItem({
                 </option>
               ))}
             </select>
+            {renderSectionActions(true)}
           </div>
         )}
 
@@ -393,6 +518,9 @@ export function WriteSectionItem({
             initialContent={docData.doc}
             entities={entities}
             blocks={blocks}
+            showToolbar={showFormattingBar}
+            floatingToolbar
+            onChangeShowToolbar={onSetShowFormattingBar}
             blockDisplayMode="seamless"
             onChangeBlockDisplayMode={onChangeBlockDisplayMode}
             blockUsage={blockUsage}
@@ -410,8 +538,12 @@ export function WriteSectionItem({
             pendingInsertBlock={pendingInsertBlock}
             pendingInsertEntity={pendingInsertEntity}
             onSplitAtCursor={(before, after) => onSplitAtCursor(node.id, before, after)}
-            splitTriggerNonce={splitTriggerNonce}
+            splitRequest={splitRequest}
+            onConsumeSplitRequest={onConsumeSplitRequest}
             onRegisterSearchController={onRegisterSearchController}
+            trackChangesEnabled={trackChangesEnabled}
+            proseLensState={proseLensState}
+            onRegisterEditingController={onRegisterEditingController}
             fontFamily={editorFontFamily}
             smartTypographyEnabled={smartTypographyEnabled}
             smartTypographyPreset={smartTypographyPreset}
@@ -456,7 +588,9 @@ export function WriteSectionItem({
         >
           <div className="folder-divider-meta" onClick={(e) => e.stopPropagation()}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span className="badge">{roleLabelText(effectiveRole)}</span>
+              <span className="badge is-tooltip-badge" title={roleTooltip(effectiveRole)}>
+                {roleLabelText(effectiveRole)}
+              </span>
               <select
                 className="inline-role-select"
                 aria-label={`Compile role for ${node.title}`}
@@ -470,15 +604,7 @@ export function WriteSectionItem({
                 ))}
               </select>
             </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                title="Convert folder & nested sections into Reusable Content Block(s)…"
-                onClick={() => onConvertNodeToBlock(node)}
-              >
-                → Block
-              </button>
+            <div className="section-actions-wrap" ref={actionsMenuRef}>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -486,7 +612,34 @@ export function WriteSectionItem({
               >
                 <Plus size={12} /> Add Section Inside
               </button>
-            </span>
+              <div className="section-menu-anchor">
+                <button
+                  type="button"
+                  className="inline-role-select section-more-btn"
+                  aria-label="Folder actions"
+                  title="Folder actions"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setActionsMenuOpen((v) => !v)}
+                >
+                  <MoreHorizontal size={13} />
+                </button>
+                {actionsMenuOpen && (
+                  <div className="section-actions-popover" role="menu">
+                    <button
+                      type="button"
+                      className="section-actions-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionsMenuOpen(false);
+                        onConvertNodeToBlock(node);
+                      }}
+                    >
+                      <Blocks size={13} /> Convert Folder to Block(s)…
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
           <input
             className="folder-title-input"
@@ -605,7 +758,7 @@ export function WriteSectionItem({
         }}
       >
         {isContinuation && viewMode === 'continuous' ? (
-          <div className="continuation-working-header" onClick={(e) => e.stopPropagation()}>
+          <div className="continuation-working-header section-sticky-header" onClick={(e) => e.stopPropagation()}>
             <span className="continuation-tag" title="Text only: excluded as a heading during PDF & EPUB export">
               Part · No Heading
             </span>
@@ -638,30 +791,24 @@ export function WriteSectionItem({
                 />
                 Page break
               </label>
-              <button
-                type="button"
-                className="inline-role-select"
-                style={{ cursor: 'pointer' }}
-                title="Move out of binder tree into Reusable Content Blocks and insert as a block link"
-                onClick={() => onConvertNodeToBlock(node)}
-              >
-                → Block
-              </button>
+              {renderSectionActions(true)}
             </div>
           </div>
         ) : (
-          <>
+          <div className="section-sticky-header">
             <div className="doc-role-bar" onClick={(e) => e.stopPropagation()}>
               {zone !== 'body' && kindMeta ? (
-                <>
-                  <span className="badge badge-primary">{kindMeta.label}</span>
-                  {kindMeta.hint && (
-                    <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{kindMeta.hint}</span>
-                  )}
-                </>
+                <span
+                  className="badge badge-primary is-tooltip-badge"
+                  title={kindMeta.hint || kindMeta.label}
+                >
+                  {kindMeta.label}
+                </span>
               ) : (
                 <>
-                  <span className="badge">{roleLabelText(effectiveRole)}</span>
+                  <span className="badge is-tooltip-badge" title={roleTooltip(effectiveRole)}>
+                    {roleLabelText(effectiveRole)}
+                  </span>
                   <select
                     className="inline-role-select"
                     aria-label={`Compile role for ${node.title}`}
@@ -685,40 +832,7 @@ export function WriteSectionItem({
                   onChange={(ps) => onChangePageStart(node, ps)}
                 />
               </span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
-                {isActive && onTriggerSplit && (
-                  <button
-                    type="button"
-                    className="inline-role-select"
-                    style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                    title="Split section into two at cursor (or type /split)"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={onTriggerSplit}
-                  >
-                    <Scissors size={11} /> Split
-                  </button>
-                )}
-                {canMergeWithNext && onMergeWithNext && (
-                  <button
-                    type="button"
-                    className="inline-role-select"
-                    style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                    title="Merge with next section (next section moves safely to Trash)"
-                    onClick={() => onMergeWithNext(node)}
-                  >
-                    <GitMerge size={11} /> Merge
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="inline-role-select"
-                  style={{ cursor: 'pointer' }}
-                  title="Convert section into a Reusable Content Block…"
-                  onClick={() => onConvertNodeToBlock(node)}
-                >
-                  → Block
-                </button>
-              </span>
+              {renderSectionActions(true)}
             </div>
             <input
               ref={titleInputRef}
@@ -728,7 +842,7 @@ export function WriteSectionItem({
               onBlur={() => onTitleBlur(node)}
               placeholder="Section title…"
             />
-          </>
+          </div>
         )}
 
         {isActive ? (
@@ -743,6 +857,9 @@ export function WriteSectionItem({
             footnoteNumbers={footnoteNumberMap}
             comments={comments}
             focusCommentRequest={isActive ? focusCommentRequest : null}
+            showToolbar={showFormattingBar}
+            floatingToolbar
+            onChangeShowToolbar={onSetShowFormattingBar}
             blockDisplayMode={blockDisplayMode}
             onChangeBlockDisplayMode={onChangeBlockDisplayMode}
             blockUsage={blockUsage}
@@ -768,8 +885,12 @@ export function WriteSectionItem({
             pendingInsertBlock={pendingInsertBlock}
             pendingInsertEntity={pendingInsertEntity}
             onSplitAtCursor={(before, after) => onSplitAtCursor(node.id, before, after)}
-            splitTriggerNonce={splitTriggerNonce}
+            splitRequest={splitRequest}
+            onConsumeSplitRequest={onConsumeSplitRequest}
             onRegisterSearchController={onRegisterSearchController}
+            trackChangesEnabled={trackChangesEnabled}
+            proseLensState={proseLensState}
+            onRegisterEditingController={onRegisterEditingController}
             fontFamily={editorFontFamily}
             smartTypographyEnabled={smartTypographyEnabled}
             smartTypographyPreset={smartTypographyPreset}

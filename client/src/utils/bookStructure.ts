@@ -441,3 +441,119 @@ export function moveNodeAcrossZones(
     backMatter: targetZone === 'back' ? applyInsert(bRes.list) : bRes.list,
   };
 }
+
+function adaptNodeForZone(node: BinderNode, targetZone: BookZone): BinderNode {
+  if (targetZone === 'front') {
+    return {
+      ...node,
+      ...(!node.specialKind ? { specialKind: 'custom', compileRole: 'frontmatter' } : {}),
+    };
+  }
+  if (targetZone === 'back') {
+    return {
+      ...node,
+      ...(!node.specialKind ? { specialKind: 'afterword', compileRole: 'frontmatter' } : {}),
+    };
+  }
+  const copy = { ...node };
+  delete copy.specialKind;
+  if (copy.compileRole === 'frontmatter') delete copy.compileRole;
+  return copy;
+}
+
+function insertNodesRecursive(
+  nodes: BinderNode[],
+  targetId: string,
+  nodesToInsert: BinderNode[],
+  position: 'before' | 'after' | 'inside'
+): { list: BinderNode[]; inserted: boolean } {
+  let inserted = false;
+  const out: BinderNode[] = [];
+  for (const n of nodes) {
+    if (n.id === targetId) {
+      inserted = true;
+      if (position === 'before') out.push(...nodesToInsert, n);
+      else if (position === 'after') out.push(n, ...nodesToInsert);
+      else out.push({ ...n, children: [...(n.children ?? []), ...nodesToInsert] });
+      continue;
+    }
+    if (n.children && !inserted) {
+      const res = insertNodesRecursive(n.children, targetId, nodesToInsert, position);
+      if (res.inserted) {
+        inserted = true;
+        out.push({ ...n, children: res.list });
+        continue;
+      }
+    }
+    out.push(n);
+  }
+  return { list: out, inserted };
+}
+
+export function moveNodesAcrossZones(
+  project: ProjectMeta,
+  dragIds: string[],
+  targetZone: BookZone,
+  targetId: string | null,
+  position: 'before' | 'after' | 'inside'
+): { frontMatter: BinderNode[]; binder: BinderNode[]; backMatter: BinderNode[] } | null {
+  const selectedSet = new Set(dragIds.filter(Boolean));
+  if (selectedSet.size === 0) return null;
+
+  // Reject dropping onto a selected node or inside a selected node's subtree
+  if (targetId) {
+    if (selectedSet.has(targetId)) return null;
+    const isUnderSelected = (nodes: BinderNode[], underSelected: boolean): boolean => {
+      for (const n of nodes) {
+        const curUnder = underSelected || selectedSet.has(n.id);
+        if (n.id === targetId && underSelected) return true;
+        if (n.children && isUnderSelected(n.children, curUnder)) return true;
+      }
+      return false;
+    };
+    if (
+      isUnderSelected(project.frontMatter ?? [], false) ||
+      isUnderSelected(project.binder, false) ||
+      isUnderSelected(project.backMatter ?? [], false)
+    ) {
+      return null;
+    }
+  }
+
+  // Extract selected top-most roots across all zones in pre-order (keeps folder subtrees intact)
+  const extracted: BinderNode[] = [];
+  const extractFromTree = (nodes: BinderNode[]): BinderNode[] => {
+    const out: BinderNode[] = [];
+    for (const n of nodes) {
+      if (selectedSet.has(n.id)) {
+        extracted.push({ ...n, ...(n.children ? { children: [...n.children] } : {}) });
+        continue;
+      }
+      if (n.children && n.children.length > 0) {
+        out.push({ ...n, children: extractFromTree(n.children) });
+      } else {
+        out.push(n);
+      }
+    }
+    return out;
+  };
+
+  const frontLeft = extractFromTree(project.frontMatter ?? []);
+  const bodyLeft = extractFromTree(project.binder);
+  const backLeft = extractFromTree(project.backMatter ?? []);
+
+  if (extracted.length === 0) return null;
+
+  const adapted = extracted.map((n) => adaptNodeForZone(n, targetZone));
+  const applyInsert = (list: BinderNode[]): BinderNode[] => {
+    if (!targetId) return [...list, ...adapted];
+    const ins = insertNodesRecursive(list, targetId, adapted, position);
+    return ins.inserted ? ins.list : [...list, ...adapted];
+  };
+
+  return {
+    frontMatter: targetZone === 'front' ? applyInsert(frontLeft) : frontLeft,
+    binder: targetZone === 'body' ? applyInsert(bodyLeft) : bodyLeft,
+    backMatter: targetZone === 'back' ? applyInsert(backLeft) : backLeft,
+  };
+}

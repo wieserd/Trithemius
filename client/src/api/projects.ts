@@ -45,6 +45,14 @@ export const projectsApi = {
   },
   deleteBookTitleImage: (id: string) =>
     apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/assets/title-image`, { method: 'DELETE' }),
+  uploadDocImage: (id: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiJson<{ filename: string; url: string }>(`/api/projects/${id}/assets/image`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
   deleteProject: (id: string) => apiJson<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
 
   createNode: (
@@ -128,6 +136,11 @@ export const projectsApi = {
     apiJson<{ project: ProjectMeta }>(`/api/projects/${id}/nodes/batch-role`, {
       method: 'POST',
       body: JSON.stringify({ nodeIds, compileRole }),
+    }),
+  batchTrashNodes: (id: string, nodeIds: string[]) =>
+    apiJson<{ project: ProjectMeta; trashedCount: number }>(`/api/projects/${id}/nodes/batch-trash`, {
+      method: 'POST',
+      body: JSON.stringify({ nodeIds }),
     }),
 
   getAllDocs: (id: string) => apiJson<{ docs: Record<string, DocumentData> }>(`/api/projects/${id}/docs`),

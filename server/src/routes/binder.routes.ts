@@ -27,6 +27,7 @@ import {
   loadDoc,
   findInProject,
   mergeBinderDocs,
+  moveNodesToTrash,
   moveNodeToTrash,
   replaceBinder,
   replaceBookZones,
@@ -120,6 +121,21 @@ export function registerBinderRoutes(app: Express): void {
       });
       broadcastProjectEvent(id, 'project');
       res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/nodes/batch-trash',
+    asyncHandler(async (req, res) => {
+      const id = param(req, 'id');
+      const { nodeIds } = req.body ?? {};
+      if (!Array.isArray(nodeIds) || nodeIds.length === 0) {
+        res.status(400).json({ error: 'nodeIds array is required' });
+        return;
+      }
+      const result = await moveNodesToTrash(id, nodeIds.map(String));
+      broadcastProjectEvent(id, 'project');
+      res.json(result);
     })
   );
 

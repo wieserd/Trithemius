@@ -19,6 +19,7 @@ import {
   listProjects,
   loadProject,
   saveProject,
+  saveProjectInlineImage,
   saveProjectTitleImage,
 } from '../storage/projectStore.js';
 import { asyncHandler, IMAGE_MIME_MAP, param, upload } from './helpers.js';
@@ -103,6 +104,24 @@ export function registerProjectRoutes(app: Express): void {
       const project = await clearProjectTitleImage(id);
       broadcastProjectEvent(id, 'project');
       res.json({ project });
+    })
+  );
+
+  app.post(
+    '/api/projects/:id/assets/image',
+    upload.single('file'),
+    asyncHandler(async (req, res) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'Image file is required' });
+        return;
+      }
+      const id = param(req, 'id');
+      const result = await saveProjectInlineImage(
+        id,
+        req.file.originalname || 'image.png',
+        req.file.buffer
+      );
+      res.json(result);
     })
   );
 

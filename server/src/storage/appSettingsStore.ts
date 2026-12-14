@@ -26,6 +26,7 @@ export function getDefaultAppSettings(): AppSettings {
     smartTypography: true,
     dictationEnabled: true,
     dictationLanguage: 'auto',
+    editingStudioEnabled: true,
   };
 }
 
@@ -54,6 +55,10 @@ export function normalizeAppSettings(raw?: Partial<AppSettings> | null): AppSett
       raw?.dictationLanguage && VALID_DICTATION_LANGUAGES.has(raw.dictationLanguage)
         ? raw.dictationLanguage
         : def.dictationLanguage,
+    editingStudioEnabled:
+      typeof raw?.editingStudioEnabled === 'boolean'
+        ? raw.editingStudioEnabled
+        : def.editingStudioEnabled,
   };
 }
 

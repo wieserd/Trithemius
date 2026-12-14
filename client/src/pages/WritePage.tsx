@@ -12,16 +12,22 @@ import {
   AlignCenterVertical,
   Search,
   ChevronRight,
+  Columns2,
   PanelLeft,
   ScrollText,
   FileText,
   BookOpen,
   ClipboardList,
+  Keyboard,
+  LayoutGrid,
+  Maximize2,
+  Minimize2,
   Moon,
   Plus,
   FolderPlus,
   Blocks,
   Replace,
+  Sparkles,
   Sun,
   Users,
   MessageSquareQuote,
@@ -33,6 +39,7 @@ import {
   BlockDisplayMode,
   BookZone,
   DocumentData,
+  EditorialChecklistItem,
   EntityInsertSpec,
   ImportReport,
   PageStartRule,
@@ -46,7 +53,11 @@ import {
 import { broadcastLocalSync, useProjectSync } from '../hooks/useProjectSync';
 import { useI18n } from '../i18n';
 import { ProjectTopBar } from '../components/ProjectTopBar';
-import { QuickJumpModal } from '../components/QuickJumpModal';
+import {
+  CommandPaletteAction,
+  QuickJumpModal,
+  ShortcutsModal,
+} from '../components/QuickJumpModal';
 import { ImportToast } from '../components/ImportToast';
 import { PrintPreviewPane } from '../components/PrintPreviewPane';
 import {
@@ -62,6 +73,7 @@ import {
   DockSide,
   DockState,
   PanelKey,
+  countTipTapChars,
   countWordsSimple,
   flattenBinder,
   loadInitialDockState,
@@ -69,11 +81,21 @@ import {
 } from '../features/write/writeHelpers';
 import { DockSidebarRail, DockSnapOverlay } from '../features/write/DockSidebarRail';
 import { DropImportOverlay } from '../features/write/DropImportOverlay';
+import { SplitEditorPane, pickSplitCandidateDocId } from '../features/write/SplitEditorPane';
+import { CorkboardView } from '../features/write/CorkboardView';
 import { WritingStatsBar } from '../features/write/WritingStatsBar';
 import { WriteSectionItem } from '../features/write/WriteSectionItem';
 import { FindReplacePanel } from '../components/FindReplacePanel';
 import type { EditorSearchController } from '../components/SearchHighlightExtension';
+import type { EditorEditingController } from '../components/RevisionMarkExtension';
 import type { ResolvedSmartTypographyPreset } from '../components/SmartTypographyExtension';
+import {
+  DEFAULT_PROSE_LENS,
+  ProseIssueCategory,
+  ProseLang,
+  ProseLensConfig,
+  detectProseLanguage,
+} from '../utils/proseAnalyzer';
 
 export function WritePage() {
   const { projectId, docId } = useParams<{ projectId: string; docId?: string }>();
@@ -97,7 +119,10 @@ export function WritePage() {
   const [docsMap, setDocsMap] = useState<Record<string, DocumentData>>({});
   const [docsLoaded, setDocsLoaded] = useState(false);
   const [activeTemplate, setActiveTemplate] = useState<TemplateDetail | null>(null);
-  const [viewMode, setViewMode] = useState<'continuous' | 'single' | 'print'>('continuous');
+  const [viewMode, setViewMode] = useState<'continuous' | 'single' | 'print' | 'corkboard'>('continuous');
+  const [splitDocId, setSplitDocId] = useState<string | null>(null);
+  const [distractionFree, setDistractionFree] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [dockState, setDockState] = useState<DockState>(loadInitialDockState);
   const [leftTab, setLeftTab] = useState<PanelKey>('structure');
   const [rightTab, setRightTab] = useState<PanelKey>('inspector');
@@ -137,7 +162,8 @@ export function WritePage() {
   const [splitOnDrop, setSplitOnDrop] = useState(false);
   const [importingDrop, setImportingDrop] = useState(false);
   const [convertModalNode, setConvertModalNode] = useState<BinderNode | null>(null);
-  const [splitTriggerNonce, setSplitTriggerNonce] = useState(0);
+  const [splitRequest, setSplitRequest] = useState<{ docId: string; nonce: number } | null>(null);
+  const [showFormattingBar, setShowFormattingBar] = useState(false);
   const [focusTitleNodeId, setFocusTitleNodeId] = useState<string | null>(null);
   const [focusCommentRequest, setFocusCommentRequest] = useState<{
     docId: string;
@@ -149,6 +175,11 @@ export function WritePage() {
   const [findFocusNonce, setFindFocusNonce] = useState(0);
   const [findInitialQuery, setFindInitialQuery] = useState<string>('');
   const [searchController, setSearchController] = useState<EditorSearchController | null>(null);
+  const [trackChangesEnabled, setTrackChangesEnabled] = useState(false);
+  const [proseLensLang, setProseLensLang] = useState<ProseLang>('auto');
+  const [proseLens, setProseLens] = useState<ProseLensConfig>(DEFAULT_PROSE_LENS);
+  const [editingController, setEditingController] = useState<EditorEditingController | null>(null);
+  const [revisionNonce, setRevisionNonce] = useState(0);
   const pendingFindJumpRef = useRef<{
     docId: string;
     matchIndex: number;
@@ -338,6 +369,25 @@ export function WritePage() {
     return countWordsSimple(tipTapToPreviewText(activeDocData.doc, entityMap));
   }, [activeDocData, entityMap]);
 
+  const { chars: activeDocChars, charsNoSpaces: activeDocCharsNoSpaces } = useMemo(
+    () => countTipTapChars(activeDocData?.doc, entityMap, blockMap),
+    [activeDocData, entityMap, blockMap]
+  );
+
+  const editableItems = useMemo(
+    () => flatItems.filter((f) => f.node.type === 'doc'),
+    [flatItems]
+  );
+
+  const docWordCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of editableItems) {
+      const d = docsMap[item.node.id];
+      if (d) map.set(item.node.id, countWordsSimple(tipTapToPreviewText(d.doc, entityMap)));
+    }
+    return map;
+  }, [editableItems, docsMap, entityMap]);
+
   const handleUpdateDocMeta = useCallback(
     async (
       targetDocId: string,
@@ -427,14 +477,11 @@ export function WritePage() {
   // Total manuscript word count
   const totalWords = useMemo(() => {
     let sum = 0;
-    for (const item of flatItems) {
-      if (item.node.type === 'doc') {
-        const d = docsMap[item.node.id];
-        if (d) sum += countWordsSimple(tipTapToPreviewText(d.doc, entityMap));
-      }
+    for (const count of docWordCounts.values()) {
+      sum += count;
     }
     return sum;
-  }, [flatItems, docsMap, entityMap]);
+  }, [docWordCounts]);
 
   // Scroll-spy: update highlighted section in sidebar + breadcrumb as user scrolls
   useEffect(() => {
@@ -514,8 +561,36 @@ export function WritePage() {
     }
   }, []);
 
+  const handleRegisterEditingController = useCallback((ctrl: EditorEditingController | null) => {
+    setEditingController(ctrl);
+  }, []);
+
+  const handleToggleProseLens = useCallback((category: ProseIssueCategory) => {
+    setProseLens((prev) => ({ ...prev, [category]: !prev[category] }));
+  }, []);
+
+  const handleClearProseLens = useCallback(() => {
+    setProseLens(DEFAULT_PROSE_LENS);
+  }, []);
+
+  const handleUpdateEditorialChecklists = useCallback(
+    async (items: EditorialChecklistItem[]) => {
+      if (!projectId || !project) return;
+      await api.updateProject(projectId, {
+        settings: { ...project.settings, editorialChecklists: items },
+      });
+      broadcastLocalSync(projectId, 'project');
+      await refreshAll();
+    },
+    [projectId, project, refreshAll]
+  );
+
   const handleClearFocusTitle = useCallback(() => {
     setFocusTitleNodeId(null);
+  }, []);
+
+  const handleConsumeSplitRequest = useCallback(() => {
+    setSplitRequest(null);
   }, []);
 
   const openFindPanel = useCallback((targetScope: 'doc' | 'manuscript') => {
@@ -528,7 +603,26 @@ export function WritePage() {
     setFindFocusNonce((n) => n + 1);
   }, []);
 
-  // Keyboard shortcuts: Cmd+K (Jump), Cmd+F / Cmd+Shift+F (Find), Cmd+\ (Toggle Structure), Cmd+S (Flush Save)
+  const toggleSplitView = useCallback(() => {
+    setSplitDocId((prev) => {
+      if (prev) return null;
+      return pickSplitCandidateDocId(flatItems, effectiveActiveId ?? null, prev);
+    });
+  }, [flatItems, effectiveActiveId]);
+
+  const toggleDistractionFree = useCallback(() => {
+    setDistractionFree((prev) => {
+      const next = !prev;
+      if (next) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  // Keyboard shortcuts: Cmd+K (Command Palette), Cmd+F / Cmd+Shift+F (Find), Cmd+\ (Structure), Cmd+Shift+\ (Split), Cmd+Shift+E (Focus), Cmd+S (Save), ? (Shortcuts)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
@@ -537,17 +631,36 @@ export function WritePage() {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         openFindPanel(e.shiftKey ? 'manuscript' : 'doc');
-      } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '\\') {
+        e.preventDefault();
+        toggleSplitView();
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === '\\') {
         e.preventDefault();
         togglePanel('structure');
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        toggleDistractionFree();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void flushAllPendingSaves();
+      } else if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const ae = document.activeElement;
+        const isEditing =
+          ae instanceof HTMLElement &&
+          (ae.tagName === 'INPUT' ||
+            ae.tagName === 'TEXTAREA' ||
+            ae.tagName === 'SELECT' ||
+            ae.isContentEditable ||
+            Boolean(ae.closest('.ProseMirror')));
+        if (!isEditing) {
+          e.preventDefault();
+          setShortcutsOpen((v) => !v);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [flushAllPendingSaves, openFindPanel]);
+  }, [flushAllPendingSaves, openFindPanel, toggleSplitView, toggleDistractionFree]);
 
   const scheduleDocSave = (targetId: string, nextTipTap: TipTapNode) => {
     if (!projectId) return;
@@ -559,6 +672,7 @@ export function WritePage() {
         doc: nextTipTap,
       },
     }));
+    setRevisionNonce((n) => n + 1);
     setSaveState('dirty');
 
     if (saveTimers.current[targetId]) {
@@ -588,11 +702,14 @@ export function WritePage() {
   const scrollToAndActivate = (nodeId: string, focusEditor = false) => {
     setAutoFocusEditor(focusEditor);
     setActiveId(nodeId);
+    setViewMode((cur) => (cur === 'corkboard' ? 'continuous' : cur));
     programmaticScrollUntil.current = Date.now() + 700;
-    const el = sectionRefs.current[nodeId];
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    requestAnimationFrame(() => {
+      const el = sectionRefs.current[nodeId];
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
   };
 
   const handleInsertAfter = async (afterNodeId: string) => {
@@ -714,6 +831,17 @@ export function WritePage() {
     if (!projectId) return;
     await api.trashNode(projectId, node.id);
     if (activeId === node.id) {
+      setActiveId(null);
+    }
+    broadcastLocalSync(projectId, 'project');
+    await refreshAll();
+    setPreviewNonce((n) => n + 1);
+  };
+
+  const handleBatchTrashNodes = async (nodeIds: string[]) => {
+    if (!projectId || nodeIds.length === 0) return;
+    await api.batchTrashNodes(projectId, nodeIds);
+    if (activeId && nodeIds.includes(activeId)) {
       setActiveId(null);
     }
     broadcastLocalSync(projectId, 'project');
@@ -1100,6 +1228,188 @@ export function WritePage() {
     return () => window.removeEventListener('trithemius-native-drag', handler);
   }, [handleDropImport]);
 
+  const activeLensLangResolved = useMemo(() => {
+    if (proseLensLang === 'de' || proseLensLang === 'en') return proseLensLang;
+    const text = activeDocData ? tipTapToPreviewText(activeDocData.doc, entityMap) : '';
+    return detectProseLanguage(text);
+  }, [proseLensLang, activeDocData, entityMap]);
+
+  const proseLensState = useMemo(() => {
+    const enabled =
+      appSettings.editingStudioEnabled !== false &&
+      (proseLens.filler ||
+        proseLens.repetition ||
+        proseLens.passive ||
+        proseLens.longSentence ||
+        proseLens.adverb ||
+        proseLens.dialogueTag);
+    return {
+      enabled,
+      lang: activeLensLangResolved,
+      lens: proseLens,
+    };
+  }, [appSettings.editingStudioEnabled, activeLensLangResolved, proseLens]);
+
+  const commandPaletteActions = useMemo<CommandPaletteAction[]>(() => {
+    const pId = project?.id ?? '';
+    return [
+      {
+        id: 'split-view',
+        label: splitDocId ? 'Close Split Editor' : 'Open Split Editor Side-by-Side',
+        group: 'Workspace',
+        shortcut: '⌘⇧\\',
+        keywords: 'split compare side by side dual editor',
+        run: () => toggleSplitView(),
+      },
+      {
+        id: 'focus-zen',
+        label: distractionFree ? 'Exit Distraction-Free Focus Mode' : 'Enter Distraction-Free Focus Mode',
+        group: 'Workspace',
+        shortcut: '⌘⇧E',
+        keywords: 'zen fullscreen focus distraction free mode',
+        run: () => toggleDistractionFree(),
+      },
+      {
+        id: 'view-corkboard',
+        label: 'Switch to Visual Corkboard / Index Cards',
+        group: 'View',
+        keywords: 'corkboard index cards outline board grid',
+        run: () => setViewMode('corkboard'),
+      },
+      {
+        id: 'view-continuous',
+        label: 'Switch to All (Continuous Manuscript)',
+        group: 'View',
+        keywords: 'all continuous scroll manuscript',
+        run: () => setViewMode('continuous'),
+      },
+      {
+        id: 'view-single',
+        label: 'Switch to Focus (Single Section)',
+        group: 'View',
+        keywords: 'single focus section view',
+        run: () => setViewMode('single'),
+      },
+      {
+        id: 'view-print',
+        label: 'Switch to Paperback Print Drafting View',
+        group: 'View',
+        keywords: 'print paperback layout view',
+        run: () => setViewMode('print'),
+      },
+      {
+        id: 'toggle-format',
+        label: showFormattingBar ? 'Hide Floating Formatting Toolbar' : 'Show Floating Formatting Toolbar',
+        group: 'Editor',
+        keywords: 'format bold italic headings font toolbar',
+        run: () => setShowFormattingBar((v) => !v),
+      },
+      {
+        id: 'find-manuscript',
+        label: 'Find & Replace Across Entire Manuscript',
+        group: 'Search',
+        shortcut: '⌘⇧F',
+        keywords: 'find replace search project regex',
+        run: () => openFindPanel('manuscript'),
+      },
+      {
+        id: 'new-section',
+        label: 'Create New Section in Manuscript',
+        group: 'Structure',
+        keywords: 'add new section scene document',
+        run: () => void handleInsertInside(null, 'doc'),
+      },
+      {
+        id: 'new-chapter',
+        label: 'Create New Chapter Folder',
+        group: 'Structure',
+        keywords: 'add new chapter folder',
+        run: () => void handleInsertInside(null, 'folder'),
+      },
+      {
+        id: 'toggle-inspector',
+        label: 'Toggle Section Inspector Panel (Synopsis, Comments, Snapshots)',
+        group: 'Panels',
+        keywords: 'inspector synopsis comments snapshots notes',
+        run: () => togglePanel('inspector'),
+      },
+      {
+        id: 'toggle-editing-studio',
+        label: 'Toggle Editing Studio (DE/EN Style, Track Changes & Checklists)',
+        group: 'Panels',
+        keywords: 'editing studio style readability passive filler track changes checklists',
+        run: () => togglePanel('editing'),
+      },
+      {
+        id: 'toggle-track-changes',
+        label: trackChangesEnabled ? 'Turn OFF Track Changes Mode' : 'Turn ON Track Changes Mode',
+        group: 'Editor',
+        keywords: 'track changes revisions redline accept reject',
+        run: () => setTrackChangesEnabled((v) => !v),
+      },
+      {
+        id: 'toggle-preview',
+        label: 'Toggle Live PDF Print Proof Split Pane',
+        group: 'Panels',
+        keywords: 'pdf preview xelatex print proof',
+        run: () => setPreviewOpen((v) => !v),
+      },
+      {
+        id: 'toggle-typewriter',
+        label: 'Toggle Typewriter Scroll',
+        group: 'Editor',
+        keywords: 'typewriter scroll center line',
+        run: () => void updateSettings({ typewriterScroll: !appSettings.typewriterScroll }),
+      },
+      {
+        id: 'cycle-theme',
+        label: 'Cycle Color Theme (Light / Sepia / Dark)',
+        group: 'Appearance',
+        keywords: 'theme dark sepia light mode',
+        run: () => {
+          const cur: AppTheme = appSettings.theme ?? 'light';
+          const next: AppTheme = cur === 'light' ? 'sepia' : cur === 'sepia' ? 'dark' : 'light';
+          void updateSettings({ theme: next });
+        },
+      },
+      {
+        id: 'open-design-studio',
+        label: 'Open Book Design Studio',
+        group: 'Navigate',
+        keywords: 'design studio typography templates fonts cover',
+        run: () => pId && navigate(`/project/${pId}/design`),
+      },
+      {
+        id: 'open-export',
+        label: 'Open Export & Page Setup',
+        group: 'Navigate',
+        keywords: 'export pdf epub latex page setup fonts margins',
+        run: () => pId && navigate(`/project/${pId}/export`),
+      },
+      {
+        id: 'shortcuts-help',
+        label: 'Show Keyboard Shortcuts Cheat Sheet',
+        group: 'Help',
+        shortcut: '?',
+        keywords: 'keyboard shortcuts hotkeys help reference',
+        run: () => setShortcutsOpen(true),
+      },
+    ];
+  }, [
+    project?.id,
+    splitDocId,
+    distractionFree,
+    showFormattingBar,
+    trackChangesEnabled,
+    appSettings.typewriterScroll,
+    appSettings.theme,
+    toggleSplitView,
+    toggleDistractionFree,
+    openFindPanel,
+    updateSettings,
+    navigate,
+  ]);
+
   if (loading || !docsLoaded) {
     return <div style={{ padding: 40, color: 'var(--ink-muted)' }}>Loading writing studio…</div>;
   }
@@ -1144,7 +1454,7 @@ export function WritePage() {
   };
 
   return (
-    <div className="app-shell write-app-shell">
+    <div className={`app-shell write-app-shell${distractionFree ? ' is-distraction-free' : ''}`}>
       <ProjectTopBar
         projectId={project.id}
         active="write"
@@ -1193,6 +1503,19 @@ export function WritePage() {
                 ? ` (${comments.filter((c) => !c.resolved).length})`
                 : ''}
             </button>
+            {appSettings.editingStudioEnabled !== false && (
+              <button
+                type="button"
+                className={`btn btn-ghost btn-sm ${dockState.editing !== 'hidden' ? 'active-pill' : ''}`}
+                onClick={() => togglePanel('editing')}
+                title="Toggle Zero-AI Editing Studio (Style Analyzer, Track Changes & Checklists)"
+              >
+                <Sparkles size={14} /> Editing
+                {(trackChangesEnabled || proseLensState.enabled) && (
+                  <span className="editing-active-dot" aria-hidden="true" />
+                )}
+              </button>
+            )}
           </div>
         }
         breadcrumb={
@@ -1234,7 +1557,31 @@ export function WritePage() {
               >
                 <BookOpen size={12} /> {t('write.print')}
               </button>
+              <button
+                type="button"
+                className={`seg-btn ${viewMode === 'corkboard' ? 'active' : ''}`}
+                onClick={() => setViewMode('corkboard')}
+                title="Visual Corkboard / Index Cards"
+              >
+                <LayoutGrid size={12} /> Cards
+              </button>
             </div>
+            <button
+              type="button"
+              className={`btn btn-sm ${splitDocId ? 'btn-accent' : ''}`}
+              onClick={toggleSplitView}
+              title="Toggle Split Editor Side-by-Side (⌘⇧\)"
+            >
+              <Columns2 size={13} /> Split
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${distractionFree ? 'btn-accent' : ''}`}
+              onClick={toggleDistractionFree}
+              title="Distraction-Free Fullscreen Focus Mode (⌘⇧E)"
+            >
+              <Maximize2 size={13} />
+            </button>
             <button
               type="button"
               className={`btn btn-sm ${appSettings.typewriterScroll ? 'btn-accent' : ''}`}
@@ -1277,15 +1624,40 @@ export function WritePage() {
             >
               <Replace size={13} /> Find
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setJumpOpen(true)} title="Cmd+K">
+            <button type="button" className="btn btn-sm" onClick={() => setJumpOpen(true)} title="Command Palette & Quick Jump (⌘K)">
               <Search size={13} /> {t('write.jump')}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => setShortcutsOpen(true)} title="Keyboard Shortcuts (?)">
+              <Keyboard size={13} />
             </button>
           </>
         }
       />
 
+      {distractionFree && (
+        <div className="zen-exit-hud">
+          <span>{totalWords.toLocaleString()} words</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              const cur: AppTheme = appSettings.theme ?? 'light';
+              const next: AppTheme = cur === 'light' ? 'sepia' : cur === 'sepia' ? 'dark' : 'light';
+              void updateSettings({ theme: next });
+            }}
+            title="Cycle Light / Sepia / Dark"
+          >
+            {(appSettings.theme ?? 'light') === 'dark' ? <Moon size={12} /> : <Sun size={12} />}
+          </button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={toggleDistractionFree}>
+            <Minimize2 size={12} /> Exit Focus (⌘⇧E)
+          </button>
+        </div>
+      )}
+
       <div className="write-layout">
-        <DockSidebarRail
+        {!distractionFree && (
+          <DockSidebarRail
           side="left"
           dockState={dockState}
           activeTab={leftTab}
@@ -1297,6 +1669,9 @@ export function WritePage() {
           entities={entities}
           entityMap={entityMap}
           blocks={blocks}
+          blockMap={blockMap}
+          flatItems={flatItems}
+          docsMap={docsMap}
           footnotes={footnotes}
           footnoteLocations={footnoteLocations}
           comments={comments}
@@ -1318,11 +1693,12 @@ export function WritePage() {
           onCreateZoneNode={handleCreateZoneNode}
           onInsertItem={handleInsertItem}
           onConvertToBlock={handleConvertNodeToBlock}
-          onSplitNode={() => setSplitTriggerNonce((n) => n + 1)}
+          onSplitNode={(n) => setSplitRequest({ docId: n.id, nonce: Date.now() })}
           canSplitNode={(n) => n.type === 'doc' && n.id === effectiveActiveId}
           onMergeWithNext={(n) => void handleMergeWithNext(n)}
           canMergeWithNext={(n) => Boolean(getNextMergeTarget(n.id))}
           onTrashNode={handleTrashNode}
+          onBatchTrashNodes={handleBatchTrashNodes}
           onApplyFrontPreset={handleApplyFrontPreset}
           onChangeRole={handleChangeRole}
           onChangePageStart={handleChangePageStart}
@@ -1337,10 +1713,21 @@ export function WritePage() {
           onFocusComment={handleFocusComment}
           onSnapshotRestored={handleSnapshotRestored}
           onRefresh={refreshAll}
+          trackChangesEnabled={trackChangesEnabled}
+          onToggleTrackChanges={() => setTrackChangesEnabled((v) => !v)}
+          proseLensLang={proseLensLang}
+          onChangeProseLensLang={setProseLensLang}
+          proseLens={proseLens}
+          onToggleProseLens={handleToggleProseLens}
+          onClearProseLens={handleClearProseLens}
+          editingController={editingController}
+          revisionNonce={revisionNonce}
+          onUpdateChecklists={handleUpdateEditorialChecklists}
         />
+        )}
 
         <main
-          className="write-main"
+          className={`write-main${splitDocId && !distractionFree ? ' is-split-main' : ''}`}
           ref={scrollContainerRef}
           onDragOver={(e) => {
             if (!hasExternalFiles(e.dataTransfer)) return;
@@ -1356,7 +1743,34 @@ export function WritePage() {
             if (files.length > 0) handleDropImport({ files });
           }}
         >
-          {flatItems.length === 0 ? (
+          {viewMode === 'corkboard' ? (
+            <CorkboardView
+              project={project}
+              items={flatItems}
+              docsMap={docsMap}
+              docWordCounts={docWordCounts}
+              activeId={effectiveActiveId}
+              onOpenDoc={(targetDocId) => scrollToAndActivate(targetDocId, true)}
+              onUpdateTitle={async (node, nextTitle) => {
+                await api.updateNode(project.id, node.id, { title: nextTitle });
+                broadcastLocalSync(project.id, 'project');
+                await refreshAll();
+              }}
+              onUpdateDocMeta={handleUpdateDocMeta}
+              onInsertCard={async (targetZone) => {
+                const { node } = await api.createNode(project.id, {
+                  title: 'Untitled Card',
+                  type: 'doc',
+                  zone: targetZone,
+                });
+                broadcastLocalSync(project.id, 'project');
+                await refreshAll();
+                await loadDocs();
+                setActiveId(node.id);
+              }}
+              onReorderZones={handleReorderZones}
+            />
+          ) : flatItems.length === 0 ? (
             <div className="card" style={{ maxWidth: 520, margin: '60px auto', textAlign: 'center' }}>
               <p style={{ color: 'var(--ink-muted)' }}>This project has no sections yet.</p>
               <button
@@ -1463,9 +1877,16 @@ export function WritePage() {
                     onTogglePageBreak={handleTogglePageBreak}
                     onConvertNodeToBlock={handleConvertNodeToBlock}
                     onSplitAtCursor={handleSplitAtCursor}
-                    onTriggerSplit={() => setSplitTriggerNonce((n) => n + 1)}
-                    splitTriggerNonce={splitTriggerNonce}
+                    onTriggerSplit={(targetId) => setSplitRequest({ docId: targetId, nonce: Date.now() })}
+                    splitRequest={splitRequest?.docId === node.id ? splitRequest : null}
+                    onConsumeSplitRequest={handleConsumeSplitRequest}
+                    showFormattingBar={showFormattingBar}
+                    onToggleFormattingBar={() => setShowFormattingBar((v) => !v)}
+                    onSetShowFormattingBar={setShowFormattingBar}
                     onRegisterSearchController={handleRegisterSearchController}
+                    trackChangesEnabled={trackChangesEnabled}
+                    proseLensState={proseLensState}
+                    onRegisterEditingController={handleRegisterEditingController}
                     onMergeWithNext={(n) => void handleMergeWithNext(n)}
                     canMergeWithNext={Boolean(getNextMergeTarget(node.id))}
                     shouldFocusTitle={focusTitleNodeId === node.id}
@@ -1538,7 +1959,58 @@ export function WritePage() {
           )}
         </main>
 
-        <DockSidebarRail
+        {splitDocId && !distractionFree && (
+          <SplitEditorPane
+            project={project}
+            splitDocId={splitDocId}
+            activeDocId={activeItem?.node.type === 'doc' ? activeItem.node.id : null}
+            editableItems={editableItems}
+            docsMap={docsMap}
+            docVersions={docVersions}
+            entities={entities}
+            entityMap={entityMap}
+            blocks={blocks}
+            blockMap={blockMap}
+            footnotes={footnotes}
+            footnoteNumberMap={footnoteNumberMap}
+            comments={comments}
+            blockDisplayMode={blockDisplayMode}
+            blockUsage={blockUsage}
+            entityUsage={entityUsage}
+            orderedDocIds={orderedDocIds}
+            editorFontFamily={appSettings.defaultEditorFont ?? project.settings.fontFamily}
+            smartTypographyEnabled={
+              appSettings.smartTypography !== false && project.settings.smartTypographyEnabled !== false
+            }
+            smartTypographyPreset={
+              project.settings.smartTypographyPreset && project.settings.smartTypographyPreset !== 'auto'
+                ? project.settings.smartTypographyPreset
+                : appSettings.language === 'de'
+                ? 'de'
+                : 'en'
+            }
+            preferredDictationLocale={appSettings.language === 'de' ? 'de-DE' : 'en-US'}
+            typewriterScroll={Boolean(appSettings.typewriterScroll)}
+            onSelectSplitDoc={setSplitDocId}
+            onSwapWithMain={() => {
+              const curMain = activeItem?.node.type === 'doc' ? activeItem.node.id : null;
+              if (!curMain || curMain === splitDocId) return;
+              const targetMain = splitDocId;
+              setSplitDocId(curMain);
+              scrollToAndActivate(targetMain, true);
+            }}
+            onOpenInMain={(targetDocId) => scrollToAndActivate(targetDocId, true)}
+            onClose={() => setSplitDocId(null)}
+            onScheduleDocSave={scheduleDocSave}
+            onRefreshAll={refreshAll}
+            onBumpPreviewNonce={() => setPreviewNonce((n) => n + 1)}
+            onChangeBlockDisplayMode={handleChangeBlockDisplayMode}
+            onRemoveBlockRefFromDoc={handleRemoveBlockRefFromDoc}
+          />
+        )}
+
+        {!distractionFree && (
+          <DockSidebarRail
           side="right"
           dockState={dockState}
           activeTab={rightTab}
@@ -1550,6 +2022,9 @@ export function WritePage() {
           entities={entities}
           entityMap={entityMap}
           blocks={blocks}
+          blockMap={blockMap}
+          flatItems={flatItems}
+          docsMap={docsMap}
           footnotes={footnotes}
           footnoteLocations={footnoteLocations}
           comments={comments}
@@ -1571,11 +2046,12 @@ export function WritePage() {
           onCreateZoneNode={handleCreateZoneNode}
           onInsertItem={handleInsertItem}
           onConvertToBlock={handleConvertNodeToBlock}
-          onSplitNode={() => setSplitTriggerNonce((n) => n + 1)}
+          onSplitNode={(n) => setSplitRequest({ docId: n.id, nonce: Date.now() })}
           canSplitNode={(n) => n.type === 'doc' && n.id === effectiveActiveId}
           onMergeWithNext={(n) => void handleMergeWithNext(n)}
           canMergeWithNext={(n) => Boolean(getNextMergeTarget(n.id))}
           onTrashNode={handleTrashNode}
+          onBatchTrashNodes={handleBatchTrashNodes}
           onApplyFrontPreset={handleApplyFrontPreset}
           onChangeRole={handleChangeRole}
           onChangePageStart={handleChangePageStart}
@@ -1590,9 +2066,20 @@ export function WritePage() {
           onFocusComment={handleFocusComment}
           onSnapshotRestored={handleSnapshotRestored}
           onRefresh={refreshAll}
+          trackChangesEnabled={trackChangesEnabled}
+          onToggleTrackChanges={() => setTrackChangesEnabled((v) => !v)}
+          proseLensLang={proseLensLang}
+          onChangeProseLensLang={setProseLensLang}
+          proseLens={proseLens}
+          onToggleProseLens={handleToggleProseLens}
+          onClearProseLens={handleClearProseLens}
+          editingController={editingController}
+          revisionNonce={revisionNonce}
+          onUpdateChecklists={handleUpdateEditorialChecklists}
         />
+        )}
 
-        {previewOpen && (
+        {previewOpen && !distractionFree && (
           <PrintPreviewPane
             projectId={project.id}
             templateId={project.settings.defaultTemplateId || 'kdp-paperback-6x9'}
@@ -1666,6 +2153,8 @@ export function WritePage() {
         activeDocData={activeDocData}
         activeDocTitle={activeItem?.node.type === 'doc' ? activeItem.node.title : undefined}
         activeDocWords={activeDocWords}
+        activeDocChars={activeDocChars}
+        activeDocCharsNoSpaces={activeDocCharsNoSpaces}
         totalWords={totalWords}
         onUpdateProjectGoals={handleUpdateProjectGoals}
         onUpdateDocTarget={handleUpdateDocTarget}
@@ -1674,14 +2163,11 @@ export function WritePage() {
       <QuickJumpModal
         projectId={project.id}
         open={jumpOpen}
+        commands={commandPaletteActions}
         onClose={() => setJumpOpen(false)}
         onSelect={(hit) => {
           if (hit.kind === 'doc') {
-            if (viewMode === 'continuous') {
-              scrollToAndActivate(hit.id, true);
-            } else {
-              navigate(`/project/${project.id}/write/${hit.id}`);
-            }
+            scrollToAndActivate(hit.id, true);
           } else if (hit.kind === 'entity') {
             openDedicatedWindow(`/project/${project.id}/entities`, `trithemius-entities-${project.id}`, 960, 720);
           } else {
@@ -1694,6 +2180,8 @@ export function WritePage() {
           }
         }}
       />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <DropImportOverlay
         pendingDocDrop={pendingDocDrop}

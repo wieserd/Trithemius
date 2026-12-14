@@ -21,7 +21,12 @@ import {
   SpecialPageKind,
   TemplateDetail,
 } from '../types.js';
-import { buildResolveContext, collectEntityPortraitAssets, getBookAssetPath } from '../storage/projectStore.js';
+import {
+  buildResolveContext,
+  collectDocImageAssets,
+  collectEntityPortraitAssets,
+  getBookAssetPath,
+} from '../storage/projectStore.js';
 import { flushFootnotesHtml, tipTapToHtml } from '../convert/tiptapHtml.js';
 import { resolveBinary } from '../latex/compiler.js';
 import {
@@ -289,6 +294,9 @@ ${parts.join('\n\n')}
       await fs.copyFile(getBookAssetPath(project.id, titleImg), path.join(workDir, path.basename(titleImg))).catch(() => {});
     }
     for (const asset of collectEntityPortraitAssets(project.id, entities)) {
+      await fs.copyFile(asset.sourcePath, path.join(workDir, path.basename(asset.fileName))).catch(() => {});
+    }
+    for (const asset of collectDocImageAssets(project.id, docs, blocks)) {
       await fs.copyFile(asset.sourcePath, path.join(workDir, path.basename(asset.fileName))).catch(() => {});
     }
 

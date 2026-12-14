@@ -19,6 +19,7 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  ImagePlus,
   Italic,
   Link2,
   List,
@@ -31,6 +32,7 @@ import {
   Redo2,
   Square,
   Strikethrough,
+  Table2,
   Underline as UnderlineIcon,
   Undo2,
   Unlink,
@@ -50,6 +52,8 @@ interface EditorToolbarProps {
   onCreateFootnote?: () => void;
   onCreateComment?: () => void;
   openLinkPopoverNonce?: number;
+  onLinkPopoverOpenChange?: (open: boolean) => void;
+  onUserAction?: () => void;
   dictationVisible?: boolean;
   dictationActive?: boolean;
   dictationLocale?: DictationLocale;
@@ -69,6 +73,8 @@ export function EditorToolbar({
   onCreateFootnote,
   onCreateComment,
   openLinkPopoverNonce = 0,
+  onLinkPopoverOpenChange,
+  onUserAction,
   dictationVisible = false,
   dictationActive = false,
   dictationLocale = 'en-US',
@@ -120,6 +126,10 @@ export function EditorToolbar({
     };
   }, [linkOpen, editor]);
 
+  useEffect(() => {
+    onLinkPopoverOpenChange?.(linkOpen);
+  }, [linkOpen, onLinkPopoverOpenChange]);
+
   const applyLink = () => {
     const trimmed = linkUrl.trim();
     if (!trimmed) {
@@ -138,7 +148,11 @@ export function EditorToolbar({
   const activeHref = String(editor.getAttributes('link')?.href ?? '');
 
   return (
-    <div className="editor-toolbar">
+    <div
+      className="editor-toolbar"
+      onMouseDownCapture={() => onUserAction?.()}
+      onClickCapture={() => onUserAction?.()}
+    >
       <button
         type="button"
         className="tool-btn"
@@ -322,6 +336,24 @@ export function EditorToolbar({
         title="Divider"
       >
         <Minus size={15} />
+      </button>
+      <button
+        type="button"
+        className="tool-btn"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => editor.chain().focus().insertContent({ type: 'simpleTable' }).run()}
+        title="Insert Table (or type /table)"
+      >
+        <Table2 size={15} />
+      </button>
+      <button
+        type="button"
+        className="tool-btn"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => editor.chain().focus().insertContent({ type: 'docImage' }).run()}
+        title="Insert Image / Illustration (or type /image)"
+      >
+        <ImagePlus size={15} />
       </button>
 
       <span className="toolbar-sep" />

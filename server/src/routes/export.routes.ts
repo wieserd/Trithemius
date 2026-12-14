@@ -18,6 +18,7 @@ import { serializeProjectToLatex } from '../latex/serializer.js';
 import { loadTemplate } from '../latex/templates.js';
 import { compileHtmlToPdfNative, serializeProjectToPrintHtml } from '../print/htmlPrintEngine.js';
 import {
+  collectDocImageAssets,
   collectEntityPortraitAssets,
   getBookAssetPath,
   loadAllDocs,
@@ -137,6 +138,7 @@ export function registerExportRoutes(app: Express): void {
       await runAddonHook(project.id, 'onBeforeExport', 'pdf');
       const extraAssets: Array<{ fileName: string; sourcePath: string }> = [
         ...collectEntityPortraitAssets(id, entities),
+        ...collectDocImageAssets(id, docs, blocks),
       ];
       const titleImg = project.settings.bookMeta?.titleImageFile;
       if (titleImg) {

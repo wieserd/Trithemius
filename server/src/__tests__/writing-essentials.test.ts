@@ -29,10 +29,12 @@ const {
   saveFootnote,
   createDocSnapshot,
   listDocSnapshots,
+  collectDocImageAssets,
 } = await import('../storage/projectStore.js');
 const { createApp } = await import('../app.js');
 const { ensureStarterTemplates, loadTemplate } = await import('../latex/templates.js');
 const { serializeProjectToLatex } = await import('../latex/serializer.js');
+const { tipTapToPlainText } = await import('../convert/tiptapHtml.js');
 const { serializeProjectToPrintHtml } = await import('../print/htmlPrintEngine.js');
 const { compileProjectToEpub } = await import('../epub/compiler.js');
 
@@ -809,6 +811,311 @@ test('32. AppSettings Speech-to-Text dictationEnabled defaults to true and dicta
     };
     assert.equal(getAgain.settings.dictationEnabled, true);
     assert.equal(getAgain.settings.dictationLanguage, 'en-GB');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('33. Batch Trash moves multiple selected nodes & folders atomically with ancestor deduplication', async () => {
+  const project = await createProject({ title: 'Batch Trash Test', author: 'Test', withStarterDoc: false });
+  const { node: keepDoc } = await createBinderNode(project.id, { title: 'Keep Me', type: 'doc' });
+  const { node: dropDoc } = await createBinderNode(project.id, { title: 'Drop Doc', type: 'doc' });
+  const { node: chFolder } = await createBinderNode(project.id, { title: 'Drop Chapter', type: 'folder' });
+  const { node: nestedDoc } = await createBinderNode(project.id, {
+    title: 'Nested Scene',
+    type: 'doc',
+    parentId: chFolder.id,
+  });
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // 1. Empty array returns HTTP 400
+    const badRes = await fetch(`${baseUrl}/api/projects/${project.id}/nodes/batch-trash`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeIds: [] }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // 2. Selecting dropDoc, chFolder, and nestedDoc (child of chFolder) moves chFolder intact once
+    const res = await fetch(`${baseUrl}/api/projects/${project.id}/nodes/batch-trash`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeIds: [dropDoc.id, chFolder.id, nestedDoc.id] }),
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      trashedCount: number;
+      project: {
+        binder: Array<{ id: string }>;
+        trash: Array<{ id: string; children?: Array<{ id: string }> }>;
+      };
+    };
+
+    assert.equal(body.trashedCount, 2);
+    assert.deepEqual(
+      body.project.binder.map((n) => n.id),
+      [keepDoc.id]
+    );
+    assert.equal(body.project.trash.length, 2);
+    const trashedFolder = body.project.trash.find((n) => n.id === chFolder.id);
+    assert.ok(trashedFolder);
+    assert.equal(trashedFolder.children?.length, 1);
+    assert.equal(trashedFolder.children?.[0]?.id, nestedDoc.id);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('34. Inline Images (docImage), Tables (simpleTable), PlainText/LaTeX/HTML/EPUB Serialization & WritingHistory', async () => {
+  await ensureStarterTemplates();
+  const project = await createProject({ title: 'Phase 1 Test', author: 'Daniel Wieser', withStarterDoc: false });
+  const { node: ch1 } = await createBinderNode(project.id, { title: 'Chapter One', type: 'doc' });
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // 1. Upload inline PNG image via multipart POST /assets/image
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63606060000000040001f61738550000000049454e44ae426082',
+      'hex'
+    );
+    const form = new FormData();
+    form.append('file', new Blob([pngBytes], { type: 'image/png' }), 'diagram.png');
+    const upRes = await fetch(`${baseUrl}/api/projects/${project.id}/assets/image`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(upRes.status, 200);
+    const uploaded = (await upRes.json()) as { filename: string; url: string };
+    assert.match(uploaded.filename, /^img-.*\.png$/);
+
+    const fetchImg = await fetch(`${baseUrl}${uploaded.url}`);
+    assert.equal(fetchImg.status, 200);
+    const fetchedBuf = Buffer.from(await fetchImg.arrayBuffer());
+    assert.deepEqual(fetchedBuf, pngBytes);
+
+    // 2. Save document with docImage + simpleTable (including special LaTeX chars)
+    await saveDoc(project.id, {
+      id: ch1.id,
+      synopsis: '',
+      notes: '',
+      updatedAt: new Date().toISOString(),
+      doc: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Opening text before visual artifacts.' }] },
+          {
+            type: 'docImage',
+            attrs: {
+              filename: uploaded.filename,
+              size: 'medium',
+              caption: 'Diagram & Schema #1',
+              showCaption: true,
+            },
+          },
+          {
+            type: 'simpleTable',
+            attrs: {
+              hasHeader: true,
+              caption: 'Metrics 100% Complete',
+              rows: [
+                ['Scene & Beat', 'Words & %'],
+                ['Prologue', '1,200'],
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    const compiledProject = await loadProject(project.id);
+    const docs = await loadAllDocs(project.id);
+    const blocks = await loadBlocks(project.id);
+    const entities = await loadEntities(project.id);
+    const { detail: tpl } = await loadTemplate(compiledProject.settings.defaultTemplateId, project.id);
+
+    const collected = collectDocImageAssets(project.id, docs, blocks);
+    assert.equal(collected.length, 1);
+    assert.equal(collected[0].fileName, uploaded.filename);
+
+    // 3. Plain text includes table cell text
+    const chDoc = docs.get(ch1.id);
+    assert.ok(chDoc);
+    const plain = tipTapToPlainText(chDoc.doc);
+    assert.match(plain, /Prologue \| 1,200/);
+
+    // 4. LaTeX output contains \includegraphics and escaped \begin{tabular}
+    const tex = serializeProjectToLatex(compiledProject, docs, entities, blocks, tpl, {});
+    assert.ok(tex.includes(`\\includegraphics[width=0.55\\textwidth,height=0.45\\textheight,keepaspectratio]{${uploaded.filename}}`));
+    assert.ok(tex.includes('\\begin{tabular}{|l|l|}'));
+    assert.ok(tex.includes('\\textbf{Scene \\& Beat} & \\textbf{Words \\& \\%}'));
+    assert.ok(tex.includes('Prologue & 1,200'));
+
+    // 5. HTML output contains doc-image-figure & doc-table
+    const html = serializeProjectToPrintHtml(compiledProject, docs, entities, blocks, tpl, {});
+    assert.ok(html.includes(`class="entity-figure doc-image-figure size-medium"`));
+    assert.ok(html.includes(uploaded.filename));
+    assert.ok(html.includes(`<table class="doc-table"><thead><tr><th>Scene &amp; Beat</th><th>Words &amp; %</th></tr></thead>`));
+
+    // 6. EPUB bundles image asset + table HTML
+    const { epubBuffer } = await compileProjectToEpub(compiledProject, docs, entities, blocks, tpl, {});
+    const epubZip = new AdmZip(epubBuffer);
+    const names = epubZip.getEntries().map((e) => e.entryName);
+    assert.ok(names.some((n) => n.endsWith('.png')), `EPUB should include inline docImage (.png), got: ${names.join(', ')}`);
+    const epubHtml = epubZip
+      .getEntries()
+      .filter((e) => e.entryName.endsWith('.xhtml') || e.entryName.endsWith('.html'))
+      .map((e) => e.getData().toString('utf-8'))
+      .join('\n');
+    assert.ok(epubHtml.includes('doc-table') && epubHtml.includes('Prologue'));
+
+    // 7. WritingHistory persists on project.settings.goals via PATCH /api/projects/:id
+    const fresh = await loadProject(project.id);
+    const patchRes = await fetch(`${baseUrl}/api/projects/${project.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          ...fresh.settings,
+          goals: {
+            dailySessionTarget: 500,
+            bookWordTarget: 60000,
+            wordsPerPage: 275,
+            writingHistory: [
+              { date: '2026-12-13', wordsAdded: 620, totalWords: 1200 },
+              { date: '2026-12-14', wordsAdded: 540, totalWords: 1740 },
+            ],
+          },
+        },
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    const reloaded = await loadProject(project.id);
+    assert.equal(reloaded.settings.goals?.writingHistory?.length, 2);
+    assert.equal(reloaded.settings.goals?.writingHistory?.[1]?.wordsAdded, 540);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('35. Phase 2 Editing Studio: DE/EN Prose Analyzer, Track Changes Export Safety, Checklists & AppSettings', async () => {
+  const { analyzeProse } = await import('../../../client/src/utils/proseAnalyzer.ts');
+
+  // 1. German prose analysis (auto-detect DE, fillers, repetition, passive, long sentences, readability)
+  const deSample =
+    'Der alte Chronist saß eigentlich am Tisch und dachte irgendwie über den Tisch nach. ' +
+    'Das Manuskript wurde von dem Schreiber sorgfältig geschrieben, bevor er plötzlich leise flüsterte: ' +
+    'Dies ist ein ungewöhnlich langer und verschachtelter Satz über mittelalterliche Klöster, Pergamente, geheime Schriften, ' +
+    'bibliothekarische Ordnung, verborgene Kammern und die lange Geschichte Europas im späten fünfzehnten Jahrhundert.';
+  const deReport = analyzeProse(deSample, 'auto');
+  assert.equal(deReport.language, 'de');
+  assert.ok(deReport.counts.filler >= 2, 'Expected DE filler detections');
+  assert.ok(deReport.counts.repetition >= 1, 'Expected DE proximity repetition');
+  assert.ok(deReport.counts.passive >= 1, 'Expected DE passive voice');
+  assert.ok(deReport.counts.longSentence >= 1, 'Expected DE long sentence detection');
+  assert.ok(deReport.counts.dialogueTag >= 1, 'Expected DE dialogue tag detection');
+  assert.ok(deReport.fleschScore >= 0 && deReport.fleschScore <= 100);
+  assert.ok(deReport.secondaryLabel.includes('WSTF'));
+  assert.ok(deReport.topWords.length > 0);
+
+  // 2. English prose analysis (auto-detect EN, fillers, passive, weak adverbs, dialogue tags)
+  const enSample =
+    'She actually walked into the quiet room, which was cleaned by the caretakers, and quickly whispered softly. ' +
+    'The quiet corridor looked very empty, and basically every lantern was extinguished before midnight.';
+  const enReport = analyzeProse(enSample, 'auto');
+  assert.equal(enReport.language, 'en');
+  assert.ok(enReport.counts.filler >= 2);
+  assert.ok(enReport.counts.passive >= 1);
+  assert.ok(enReport.counts.adverb >= 2);
+  assert.ok(enReport.counts.dialogueTag >= 1);
+  assert.ok(enReport.secondaryLabel.includes('Flesch-Kincaid'));
+
+  // 3. Track Changes export safety: revDelete omitted in PlainText/LaTeX/HTML, revInsert kept cleanly
+  await ensureStarterTemplates();
+  const project = await createProject({ title: 'Editing Studio Test', author: 'Editor', withStarterDoc: false });
+  const { node: ch1 } = await createBinderNode(project.id, { title: 'Draft One', type: 'doc' });
+
+  await saveDoc(project.id, {
+    id: ch1.id,
+    synopsis: '',
+    notes: '',
+    updatedAt: new Date().toISOString(),
+    doc: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Keep ' },
+            {
+              type: 'text',
+              text: 'SCRAPPED_WORD ',
+              marks: [{ type: 'revDelete', attrs: { revId: 'r1', at: '2026-12-14T00:00:00Z' } }],
+            },
+            {
+              type: 'text',
+              text: 'REVISED_WORD',
+              marks: [{ type: 'revInsert', attrs: { revId: 'r2', at: '2026-12-14T00:00:01Z' } }],
+            },
+            { type: 'text', text: ' end.' },
+          ],
+        },
+      ],
+    },
+  });
+
+  const updatedProject = await loadProject(project.id);
+  const docs = await loadAllDocs(project.id);
+  const blocks = await loadBlocks(project.id);
+  const entities = await loadEntities(project.id);
+  const { detail: tpl } = await loadTemplate(updatedProject.settings.defaultTemplateId, project.id);
+
+  const plain = tipTapToPlainText(docs.get(ch1.id)!.doc);
+  assert.ok(plain.includes('REVISED_WORD'));
+  assert.ok(!plain.includes('SCRAPPED_WORD'), 'revDelete text must not appear in plain text');
+
+  const tex = serializeProjectToLatex(updatedProject, docs, entities, blocks, tpl, {});
+  assert.ok(tex.includes('REVISED\\_WORD'));
+  assert.ok(!tex.includes('SCRAPPED'), 'revDelete text must not appear in LaTeX');
+
+  const html = serializeProjectToPrintHtml(updatedProject, docs, entities, blocks, tpl, {});
+  assert.ok(html.includes('REVISED_WORD'));
+  assert.ok(!html.includes('SCRAPPED_WORD'), 'revDelete text must not appear in print HTML');
+
+  // 4. Editorial checklists & AppSettings editingStudioEnabled persist over HTTP
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const patchProj = await fetch(`${baseUrl}/api/projects/${project.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          ...updatedProject.settings,
+          editorialChecklists: [
+            { id: 'c1', pass: 'prose', label: 'Cut redundant qualifiers', done: true, docId: ch1.id },
+          ],
+        },
+      }),
+    });
+    assert.equal(patchProj.status, 200);
+    const reloadedProj = await loadProject(project.id);
+    assert.equal(reloadedProj.settings.editorialChecklists?.length, 1);
+    assert.equal(reloadedProj.settings.editorialChecklists?.[0]?.done, true);
+
+    const patchSettings = await fetch(`${baseUrl}/api/app-settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ editingStudioEnabled: false }),
+    });
+    assert.equal(patchSettings.status, 200);
+    const body = (await patchSettings.json()) as { settings: { editingStudioEnabled: boolean } };
+    assert.equal(body.settings.editingStudioEnabled, false);
+
+    // Restore default enabled state
+    await fetch(`${baseUrl}/api/app-settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ editingStudioEnabled: true }),
+    });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

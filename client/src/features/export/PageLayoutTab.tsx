@@ -7,6 +7,7 @@
  */
 
 import { Check } from 'lucide-react';
+import { FontSelect } from '../../components/FontSelect';
 import { useI18n } from '../../i18n';
 import {
   BookPaginationSettings,
@@ -36,6 +37,7 @@ interface PageLayoutTabProps {
   setSmartTypographyEnabled: (v: boolean) => void;
   updatePage: (patch: Partial<PublishingTemplate['page']>) => void;
   updateMargins: (patch: Partial<PublishingTemplate['page']['margins']>) => void;
+  updateTypography: (patch: Partial<PublishingTemplate['typography']>) => void;
   updateChapters: (patch: Partial<PublishingTemplate['chapters']>) => void;
   updateFurniture: (patch: Partial<PublishingTemplate['runningFurniture']>) => void;
   onSavePagination: () => Promise<void>;
@@ -53,6 +55,7 @@ export function PageLayoutTab({
   setSmartTypographyEnabled,
   updatePage,
   updateMargins,
+  updateTypography,
   updateChapters,
   updateFurniture,
   onSavePagination,
@@ -178,6 +181,99 @@ export function PageLayoutTab({
           />
           Two-sided book layout (mirrors Inner/Outer margins for left &amp; right pages)
         </label>
+      </div>
+
+      <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+        <div className="design-section-title">Fonts &amp; Typography</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+          <div>
+            <label className="entity-popover-label">Body Font</label>
+            <FontSelect
+              value={tplDraft.typography.bodyFont}
+              onChange={(fontFamily) => updateTypography({ bodyFont: fontFamily })}
+            />
+          </div>
+          <div>
+            <label className="entity-popover-label">Heading Font</label>
+            <FontSelect
+              value={tplDraft.typography.headingFont}
+              onChange={(fontFamily) => updateTypography({ headingFont: fontFamily })}
+            />
+          </div>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 10, marginTop: 10 }}>
+          <div>
+            <label className="entity-popover-label">Body Size (pt)</label>
+            <input
+              type="number"
+              step="0.5"
+              min="7"
+              max="24"
+              className="input"
+              value={tplDraft.typography.fontSizePt}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) updateTypography({ fontSizePt: v });
+              }}
+            />
+          </div>
+          <div>
+            <label className="entity-popover-label">Line Spacing</label>
+            <input
+              type="number"
+              step="0.05"
+              min="1"
+              max="2.5"
+              className="input"
+              value={tplDraft.typography.lineSpacing}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) updateTypography({ lineSpacing: v });
+              }}
+            />
+          </div>
+          <div>
+            <label className="entity-popover-label">Text Alignment</label>
+            <select
+              className="select"
+              value={tplDraft.typography.textAlign}
+              onChange={(e) => updateTypography({ textAlign: e.target.value as 'justify' | 'left' })}
+            >
+              <option value="justify">Justified (Book)</option>
+              <option value="left">Left / Ragged Right</option>
+            </select>
+          </div>
+          <div>
+            <label className="entity-popover-label">First-Line Indent (em)</label>
+            <input
+              type="number"
+              step="0.1"
+              min="0"
+              max="4"
+              className="input"
+              value={tplDraft.typography.firstLineIndentEm}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) updateTypography({ firstLineIndentEm: v });
+              }}
+            />
+          </div>
+          <div>
+            <label className="entity-popover-label">Paragraph Spacing (em)</label>
+            <input
+              type="number"
+              step="0.05"
+              min="0"
+              max="3"
+              className="input"
+              value={tplDraft.typography.paragraphSpacingEm}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v)) updateTypography({ paragraphSpacingEm: v });
+              }}
+            />
+          </div>
+        </div>
       </div>
 
       <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>

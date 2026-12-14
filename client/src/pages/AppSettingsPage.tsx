@@ -179,6 +179,14 @@ export function AppSettingsPage() {
               />
               Speech-to-Text Dictation (⌘⇧D — German &amp; English)
             </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={settings.editingStudioEnabled !== false}
+                onChange={(e) => void updateSettings({ editingStudioEnabled: e.target.checked })}
+              />
+              Editing Studio (DE/EN Style Analyzer, Track Changes &amp; Checklists)
+            </label>
           </div>
         </section>
 

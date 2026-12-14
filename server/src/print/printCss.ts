@@ -498,6 +498,36 @@ blockquote p {
   text-decoration: none;
   margin-right: 0.35em;
 }
+.doc-table-figure {
+  margin: 1.2em auto;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.doc-table-figure figcaption {
+  margin-top: 0.4em;
+  font-size: 0.85em;
+  font-style: italic;
+  text-align: center;
+  opacity: 0.8;
+}
+.doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+  margin: 0 auto;
+}
+.doc-table th,
+.doc-table td {
+  border: 0.6pt solid #c8c0b4;
+  padding: 5px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.doc-table thead th {
+  background: rgba(140, 59, 43, 0.08);
+  font-weight: 700;
+  color: var(--book-heading-color);
+}
 ${epub.customCss || ''}
 `.trim();
 }

@@ -9,7 +9,14 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import { BinderNode, ProjectMeta, ProjectSummary } from '../types.js';
+import {
+  BinderNode,
+  ContentBlock,
+  DocumentData,
+  ProjectMeta,
+  ProjectSummary,
+  TipTapNode,
+} from '../types.js';
 import { countWords, emptyDoc, tipTapToPlainText } from '../convert/tiptapHtml.js';
 import {
   ALLOWED_PORTRAIT_EXTS,
@@ -205,4 +212,57 @@ export function getBookAssetPath(projectId: string, filename: string): string {
     throw new Error('Invalid asset filename');
   }
   return path.join(getBookAssetsDir(projectId), filename);
+}
+
+export async function saveProjectInlineImage(
+  projectId: string,
+  originalName: string,
+  buffer: Buffer
+): Promise<{ filename: string; url: string }> {
+  await loadProject(projectId);
+  const ext = path.extname(originalName).toLowerCase() || '.png';
+  if (!ALLOWED_PORTRAIT_EXTS.has(ext)) {
+    throw new Error(`Unsupported image format: ${ext}`);
+  }
+  const dir = getBookAssetsDir(projectId);
+  await fs.mkdir(dir, { recursive: true });
+  const filename = `img-${uuidv4()}${ext}`;
+  await fs.writeFile(path.join(dir, filename), buffer);
+  return {
+    filename,
+    url: `/api/projects/${encodeURIComponent(projectId)}/assets/book/${encodeURIComponent(filename)}`,
+  };
+}
+
+export function collectDocImageAssets(
+  projectId: string,
+  docs: Map<string, DocumentData>,
+  blocks: ContentBlock[]
+): Array<{ fileName: string; sourcePath: string }> {
+  const seen = new Set<string>();
+  const assets: Array<{ fileName: string; sourcePath: string }> = [];
+
+  const visit = (node: TipTapNode | undefined) => {
+    if (!node) return;
+    if (node.type === 'docImage') {
+      const filename = typeof node.attrs?.filename === 'string' ? node.attrs.filename.trim() : '';
+      if (filename && /^[a-zA-Z0-9._-]+$/.test(filename) && !seen.has(filename)) {
+        seen.add(filename);
+        assets.push({ fileName: filename, sourcePath: getBookAssetPath(projectId, filename) });
+      }
+    }
+    if (Array.isArray(node.content)) {
+      for (const child of node.content) {
+        visit(child);
+      }
+    }
+  };
+
+  for (const doc of docs.values()) {
+    visit(doc.doc);
+  }
+  for (const block of blocks) {
+    visit(block.doc);
+  }
+  return assets;
 }

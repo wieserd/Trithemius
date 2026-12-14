@@ -21,6 +21,8 @@ export interface SlashCommandDef {
     | 'heading'
     | 'quote'
     | 'divider'
+    | 'table'
+    | 'image'
     | 'split'
     | 'dictate';
   command: string;

@@ -19,6 +19,7 @@ import {
   Plus,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   BinderNode,
@@ -44,6 +45,7 @@ import {
   getSpecialKindMeta,
   getZoneBadgeSummary,
   moveNodeAcrossZones,
+  moveNodesAcrossZones,
 } from '../utils/bookStructure';
 import { PageStartPillSelect } from './SpecialPageCards';
 import { isAutoSpecialBinderNode } from './ConvertToBlockModal';
@@ -77,6 +79,7 @@ interface StructureSidebarProps {
   onMergeWithNext?: (node: BinderNode) => void;
   canMergeWithNext?: (node: BinderNode) => boolean;
   onTrashNode?: (node: BinderNode) => void;
+  onBatchTrashNodes?: (nodeIds: string[]) => void;
   onApplyFrontPreset?: (presetId: 'classic-literary' | 'compact-novel' | 'nonfiction') => void;
   onChangeRole?: (node: BinderNode, role: SectionRole) => void;
   onChangePageStart?: (node: BinderNode, pageStart: PageStartRule) => void;
@@ -123,6 +126,7 @@ export function StructureSidebar({
   onMergeWithNext,
   canMergeWithNext,
   onTrashNode,
+  onBatchTrashNodes,
   onApplyFrontPreset,
   onChangeRole,
   onChangePageStart,
@@ -136,7 +140,9 @@ export function StructureSidebar({
   const storageKey = `trithemius-sidebar-collapsed-${projectId || 'default'}`;
   const zonesStorageKey = `trithemius-sidebar-zones-${projectId || 'default'}`;
 
-  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [draggingIds, setDraggingIds] = useState<string[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     nodeId: string | null;
     zone?: BookZone;
@@ -241,6 +247,56 @@ export function StructureSidebar({
     () => [...collectParentIds(frontMatter), ...collectParentIds(binder), ...collectParentIds(backMatter)],
     [frontMatter, binder, backMatter]
   );
+
+  const visibleFlatList = useMemo(() => {
+    const out: Array<{ id: string; zone: BookZone; node: BinderNode }> = [];
+    const walkVisible = (nodes: BinderNode[], zone: BookZone) => {
+      for (const n of nodes) {
+        out.push({ id: n.id, zone, node: n });
+        if (n.children && n.children.length > 0 && !collapsedIds.has(n.id)) {
+          walkVisible(n.children, zone);
+        }
+      }
+    };
+    if (!collapsedZones.front) walkVisible(frontMatter, 'front');
+    if (!collapsedZones.body) walkVisible(binder, 'body');
+    if (!collapsedZones.back) walkVisible(backMatter, 'back');
+    return out;
+  }, [frontMatter, binder, backMatter, collapsedIds, collapsedZones]);
+
+  useEffect(() => {
+    const existingIds = new Set<string>();
+    const collect = (nodes: BinderNode[]) => {
+      for (const n of nodes) {
+        existingIds.add(n.id);
+        if (n.children?.length) collect(n.children);
+      }
+    };
+    collect(frontMatter);
+    collect(binder);
+    collect(backMatter);
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (existingIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [frontMatter, binder, backMatter]);
+
+  useEffect(() => {
+    if (selectedIds.size === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedIds(new Set());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedIds.size]);
 
   const toggleCollapse = useCallback((nodeId: string) => {
     setCollapsedIds((prev) => {
@@ -364,22 +420,110 @@ export function StructureSidebar({
     });
   };
 
-  const performTreeDrop = (dragId: string, targetZone: BookZone, targetNodeId: string | null, pos: DropPosition) => {
+  const performTreeDrop = (dragIds: string[], targetZone: BookZone, targetNodeId: string | null, pos: DropPosition) => {
+    const cleanIds = dragIds.filter(Boolean);
+    if (cleanIds.length === 0) return;
     if (project && onReorderZones) {
-      const nextZones = moveNodeAcrossZones(project, dragId, targetZone, targetNodeId, pos);
-      if (nextZones) onReorderZones(nextZones);
+      const nextZones =
+        cleanIds.length > 1
+          ? moveNodesAcrossZones(project, cleanIds, targetZone, targetNodeId, pos)
+          : moveNodeAcrossZones(project, cleanIds[0], targetZone, targetNodeId, pos);
+      if (nextZones) {
+        onReorderZones(nextZones);
+        if (cleanIds.length > 1) setSelectedIds(new Set());
+      }
       return;
     }
-    if (targetZone === 'body' && onReorderBinder) {
-      const next = moveNodeInTree(binder, dragId, targetNodeId, pos);
+    if (cleanIds.length === 1 && targetZone === 'body' && onReorderBinder) {
+      const next = moveNodeInTree(binder, cleanIds[0], targetNodeId, pos);
       if (next !== binder) onReorderBinder(next);
     }
   };
 
+  const confirmAndDeleteSelected = () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    if (onBatchTrashNodes) {
+      if (!confirm(`Move ${ids.length} selected items to Trash?`)) return;
+      onBatchTrashNodes(ids);
+      setSelectedIds(new Set());
+      return;
+    }
+    if (onTrashNode && ids.length === 1) {
+      const hit = visibleFlatList.find((item) => item.id === ids[0]);
+      if (hit) {
+        confirmAndDelete(hit.node);
+        setSelectedIds(new Set());
+      }
+    }
+  };
+
   const confirmAndDelete = (node: BinderNode) => {
+    if (selectedIds.size > 1 && selectedIds.has(node.id) && onBatchTrashNodes) {
+      confirmAndDeleteSelected();
+      return;
+    }
     if (!onTrashNode) return;
     if (!confirm(`Move "${node.title}" to Trash?`)) return;
     onTrashNode(node);
+  };
+
+  const handleRowClick = (e: React.MouseEvent, node: BinderNode) => {
+    if (e.shiftKey) {
+      e.preventDefault();
+      const anchor = selectionAnchorId ?? activeNodeId ?? node.id;
+      const aIdx = visibleFlatList.findIndex((item) => item.id === anchor);
+      const bIdx = visibleFlatList.findIndex((item) => item.id === node.id);
+      if (aIdx >= 0 && bIdx >= 0) {
+        const start = Math.min(aIdx, bIdx);
+        const end = Math.max(aIdx, bIdx);
+        const range = new Set<string>();
+        for (let i = start; i <= end; i += 1) {
+          range.add(visibleFlatList[i].id);
+        }
+        setSelectedIds(range);
+      } else {
+        setSelectedIds(new Set([node.id]));
+        setSelectionAnchorId(node.id);
+      }
+      return;
+    }
+
+    if (e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.size === 0 && activeNodeId && activeNodeId !== node.id) {
+          next.add(activeNodeId);
+        }
+        if (next.has(node.id)) next.delete(node.id);
+        else next.add(node.id);
+        return next;
+      });
+      setSelectionAnchorId(node.id);
+      return;
+    }
+
+    if (selectedIds.size > 0) {
+      setSelectedIds(new Set());
+    }
+    setSelectionAnchorId(node.id);
+    onSelectNode(node);
+  };
+
+  const readDroppedIds = (dt: DataTransfer): string[] => {
+    const multiRaw = dt.getData('application/x-trithemius-nodes');
+    if (multiRaw) {
+      try {
+        const arr = JSON.parse(multiRaw);
+        if (Array.isArray(arr) && arr.length > 0) return arr.map(String);
+      } catch {
+        // ignore invalid payload
+      }
+    }
+    const single = dt.getData('application/x-trithemius-node');
+    if (single) return [single];
+    return draggingIds;
   };
 
   const renderNodes = (nodes: BinderNode[], zone: BookZone, depth = 0): React.ReactNode =>
@@ -404,24 +548,32 @@ export function StructureSidebar({
             draggable={canReorder}
             onDragStart={(e) => {
               if (!canReorder) return;
+              const dragList =
+                selectedIds.has(node.id) && selectedIds.size > 1
+                  ? visibleFlatList.map((i) => i.id).filter((id) => selectedIds.has(id))
+                  : [node.id];
               e.dataTransfer.setData('application/x-trithemius-node', node.id);
+              e.dataTransfer.setData('application/x-trithemius-nodes', JSON.stringify(dragList));
               e.dataTransfer.effectAllowed = 'move';
-              setDraggingId(node.id);
+              setDraggingIds(dragList);
             }}
             onDragEnd={() => {
-              setDraggingId(null);
+              setDraggingIds([]);
               setDropTarget(null);
             }}
             onDragOver={(e) => {
               const external = hasExternalFiles(e.dataTransfer);
-              if (!draggingId && !external) return;
+              if (draggingIds.length === 0 && !external) return;
               const allNodes = zone === 'front' ? frontMatter : zone === 'back' ? backMatter : binder;
-              if (draggingId && (draggingId === node.id || isDescendant(allNodes, draggingId, node.id))) {
+              if (
+                draggingIds.length > 0 &&
+                draggingIds.some((dId) => dId === node.id || isDescendant(allNodes, dId, node.id))
+              ) {
                 return;
               }
               e.preventDefault();
               e.stopPropagation();
-              e.dataTransfer.dropEffect = draggingId ? 'move' : 'copy';
+              e.dataTransfer.dropEffect = draggingIds.length > 0 ? 'move' : 'copy';
               const pos = computeDropPos(e.currentTarget.getBoundingClientRect(), e.clientY, isFolder);
               setDropTarget({ nodeId: node.id, zone, position: pos });
             }}
@@ -429,18 +581,18 @@ export function StructureSidebar({
               if (dropTarget?.nodeId === node.id) setDropTarget(null);
             }}
             onDrop={(e) => {
-              const dragId = e.dataTransfer.getData('application/x-trithemius-node') || draggingId;
+              const droppedIds = readDroppedIds(e.dataTransfer);
               const external = hasExternalFiles(e.dataTransfer);
-              if (!dragId && !external) return;
+              if (droppedIds.length === 0 && !external) return;
               e.preventDefault();
               e.stopPropagation();
               const pos = computeDropPos(e.currentTarget.getBoundingClientRect(), e.clientY, isFolder);
-              setDraggingId(null);
+              setDraggingIds([]);
               setDropTarget(null);
 
-              if (dragId) {
+              if (droppedIds.length > 0) {
                 if (pos === 'inside') expandNode(node.id);
-                performTreeDrop(dragId, zone, node.id, pos);
+                performTreeDrop(droppedIds, zone, node.id, pos);
                 return;
               }
 
@@ -467,13 +619,15 @@ export function StructureSidebar({
                 zone,
               });
             }}
-            className={`sidebar-node ${isActive ? 'active' : ''} ${isFolder ? 'is-folder' : ''} ${
+            className={`sidebar-node ${isActive ? 'active' : ''} ${
+              selectedIds.has(node.id) ? 'is-multi-selected' : ''
+            } ${isFolder ? 'is-folder' : ''} ${
               isContinuation ? 'is-continuation' : ''
-            } ${!node.includeInCompile ? 'is-excluded' : ''} ${draggingId === node.id ? 'is-dragging' : ''} ${
-              dropPos ? `drop-${dropPos}` : ''
-            }`}
+            } ${!node.includeInCompile ? 'is-excluded' : ''} ${
+              draggingIds.includes(node.id) ? 'is-dragging' : ''
+            } ${dropPos ? `drop-${dropPos}` : ''}`}
             style={{ paddingLeft: 8 + depth * 14 }}
-            onClick={() => onSelectNode(node)}
+            onClick={(e) => handleRowClick(e, node)}
           >
             <span className="sidebar-node-main">
               {hasChildren ? (
@@ -596,7 +750,7 @@ export function StructureSidebar({
         className={`book-zone-header zone-${zone} ${isZoneDropOver ? 'drop-inside' : ''}`}
         onClick={() => setCollapsedZones((prev) => ({ ...prev, [zone]: !prev[zone] }))}
         onDragOver={(e) => {
-          if (!draggingId || !onReorderZones) return;
+          if (draggingIds.length === 0 || !onReorderZones) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
           setDropTarget({ nodeId: null, zone, position: 'after' });
@@ -605,14 +759,14 @@ export function StructureSidebar({
           if (dropTarget?.nodeId === null && dropTarget?.zone === zone) setDropTarget(null);
         }}
         onDrop={(e) => {
-          const dragId = e.dataTransfer.getData('application/x-trithemius-node') || draggingId;
-          if (!dragId || !onReorderZones) return;
+          const droppedIds = readDroppedIds(e.dataTransfer);
+          if (droppedIds.length === 0 || !onReorderZones) return;
           e.preventDefault();
           e.stopPropagation();
-          setDraggingId(null);
+          setDraggingIds([]);
           setDropTarget(null);
           setCollapsedZones((prev) => ({ ...prev, [zone]: false }));
-          performTreeDrop(dragId, zone, null, 'after');
+          performTreeDrop(droppedIds, zone, null, 'after');
         }}
       >
         <div className="book-zone-title-row">
@@ -674,6 +828,34 @@ export function StructureSidebar({
         </div>
       </div>
 
+      {selectedIds.size > 1 && (
+        <div className="sidebar-multiselect-bar">
+          <span>
+            <strong>{selectedIds.size}</strong> selected · drag to move
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            {(onBatchTrashNodes || onTrashNode) && (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                title={`Move ${selectedIds.size} selected items to Trash`}
+                onClick={confirmAndDeleteSelected}
+              >
+                <Trash2 size={12} /> Trash
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              title="Clear selection (Esc)"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="sidebar-tree" data-sidebar-root-drop="true">
         {renderZoneHeader('front', t('book.frontMatter'), frontMatter.length)}
         {!collapsedZones.front && (
@@ -725,23 +907,23 @@ export function StructureSidebar({
           className={`sidebar-root-drop ${dropTarget?.nodeId === null && dropTarget?.zone === 'body' ? 'is-over' : ''}`}
           onDragOver={(e) => {
             const external = hasExternalFiles(e.dataTransfer);
-            if (!draggingId && !external) return;
+            if (draggingIds.length === 0 && !external) return;
             e.preventDefault();
-            e.dataTransfer.dropEffect = draggingId ? 'move' : 'copy';
+            e.dataTransfer.dropEffect = draggingIds.length > 0 ? 'move' : 'copy';
             setDropTarget({ nodeId: null, zone: 'body', position: 'inside' });
           }}
           onDragLeave={() => {
             if (dropTarget?.nodeId === null) setDropTarget(null);
           }}
           onDrop={(e) => {
-            const dragId = e.dataTransfer.getData('application/x-trithemius-node') || draggingId;
+            const droppedIds = readDroppedIds(e.dataTransfer);
             const external = hasExternalFiles(e.dataTransfer);
-            if (!dragId && !external) return;
+            if (droppedIds.length === 0 && !external) return;
             e.preventDefault();
-            setDraggingId(null);
+            setDraggingIds([]);
             setDropTarget(null);
-            if (dragId) {
-              performTreeDrop(dragId, 'body', null, 'after');
+            if (droppedIds.length > 0) {
+              performTreeDrop(droppedIds, 'body', null, 'after');
               return;
             }
             if (external && onDropFiles) {

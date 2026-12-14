@@ -124,9 +124,11 @@ export function TitlePageCard({
     <div className="special-page-card">
       <div className="special-page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span className="badge badge-primary">{t('card.titlePageBadge')}</span>
-          <span style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-            {t('card.titlePageSyncNote')} <strong>{project.title}</strong>
+          <span
+            className="badge badge-primary is-tooltip-badge"
+            title={`${t('card.titlePageSyncNote')} ${project.title}`}
+          >
+            {t('card.titlePageBadge')}
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -285,7 +287,7 @@ export function TocPreviewCard({
   return (
     <div className="special-page-card">
       <div className="special-page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} title={t('card.tocNote')}>
           <ListOrdered size={15} style={{ color: 'var(--accent)' }} />
           <strong>{t('card.tocTitle')}</strong>
         </div>
@@ -296,7 +298,6 @@ export function TocPreviewCard({
           onChange={(ps) => onChangePageStart(node, ps)}
         />
       </div>
-      <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>{t('card.tocNote')}</div>
       {entries.length === 0 ? (
         <div style={{ fontSize: 13, color: 'var(--ink-muted)', fontStyle: 'italic' }}>{t('card.tocEmpty')}</div>
       ) : (
@@ -329,7 +330,7 @@ export function BlankPageCard({
   return (
     <div className="special-page-card special-blank-card">
       <div className="special-page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} title={t('card.blankNote')}>
           <FileX2 size={15} style={{ color: 'var(--ink-muted)' }} />
           <strong>{node.title || t('card.blankTitle')}</strong>
         </div>
@@ -340,7 +341,6 @@ export function BlankPageCard({
           onChange={(ps) => onChangePageStart(node, ps)}
         />
       </div>
-      <div style={{ fontSize: 13, color: 'var(--ink-muted)' }}>{t('card.blankNote')}</div>
     </div>
   );
 }
@@ -364,10 +364,17 @@ export function AutoEntitySectionCard({
       ? entities.filter((e) => e.kind !== 'character')
       : entities.filter((e) => e.includeInIndex);
 
+  const autoDescription =
+    kind === 'cast-list'
+      ? 'Generates a formatted Cast of Characters at this exact book position.'
+      : kind === 'glossary'
+      ? 'Generates an alphabetical Glossary of places, terms, and concepts at this position.'
+      : 'Generates a back-of-book subject index with printed page numbers in PDF.';
+
   return (
     <div className="special-page-card">
       <div className="special-page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} title={autoDescription}>
           {kind === 'index' ? <BookOpen size={15} /> : <Users size={15} />}
           <strong>{node.title}</strong>
           <span className="badge">{filtered.length} entries</span>
@@ -387,11 +394,6 @@ export function AutoEntitySectionCard({
             <ExternalLink size={12} /> Open Story Bible
           </button>
         </div>
-      </div>
-      <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-        {kind === 'cast-list' && 'Generates a formatted Cast of Characters at this exact book position.'}
-        {kind === 'glossary' && 'Generates an alphabetical Glossary of places, terms, and concepts at this position.'}
-        {kind === 'index' && 'Generates a back-of-book subject index with printed page numbers in PDF.'}
       </div>
     </div>
   );

@@ -7,7 +7,7 @@
  */
 
 import { Editor as TipTapEditor } from '@tiptap/react';
-import { Blocks, MessageSquarePlus, MessageSquareQuote, X } from 'lucide-react';
+import { Blocks, MessageSquarePlus, MessageSquareQuote, Type, X } from 'lucide-react';
 import { ContentBlock, Entity, TipTapNode } from '../../types';
 import { resolveEntityLabel } from '../../utils/entityHelpers';
 import { summarizeUniqueBlockTitle } from '../../utils/blockTitleSummary';
@@ -218,7 +218,7 @@ export function detectSelectionBlockAction(
     const startCoords = editor.view.coordsAtPos(selection.from);
     const endCoords = editor.view.coordsAtPos(selection.to);
     const center = (startCoords.left + Math.max(startCoords.left, endCoords.right)) / 2;
-    const maxWidth = extracted.unitCount >= 2 ? 280 : 260;
+    const maxWidth = extracted.unitCount >= 2 ? 360 : 340;
     left = Math.min(window.innerWidth - maxWidth, Math.max(12, center - 80));
     placeAbove = startCoords.top > 56;
     top = placeAbove ? startCoords.top - 8 : endCoords.bottom + 8;
@@ -245,6 +245,7 @@ interface SelectionBlockPillProps {
   onConvertSplit: () => void;
   onCreateFootnote?: () => void;
   onCreateComment?: () => void;
+  onOpenFormat?: () => void;
   onDismiss: () => void;
 }
 
@@ -255,6 +256,7 @@ export function SelectionBlockPill({
   onConvertSplit,
   onCreateFootnote,
   onCreateComment,
+  onOpenFormat,
   onDismiss,
 }: SelectionBlockPillProps) {
   const isBusy = Boolean(busyMode);
@@ -338,6 +340,21 @@ export function SelectionBlockPill({
           >
             <MessageSquarePlus size={12} />
             <span>{busyMode === 'comment' ? 'Adding…' : 'Comment'}</span>
+          </button>
+        </>
+      )}
+      {onOpenFormat && (
+        <>
+          <span className="selection-block-sep" />
+          <button
+            type="button"
+            className="selection-block-btn is-format"
+            disabled={isBusy}
+            onClick={onOpenFormat}
+            title="Open floating formatting menu"
+          >
+            <Type size={12} />
+            <span>Format</span>
           </button>
         </>
       )}

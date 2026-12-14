@@ -31,6 +31,7 @@ export interface ResolveContext {
   footnoteCollector?: FootnoteCollector;
   visited?: Set<string>;
   entityAssetUrlPrefix?: string;
+  bookAssetUrlPrefix?: string;
 }
 
 export function flushFootnotesHtml(collector: FootnoteCollector): string {
@@ -393,6 +394,7 @@ export function tipTapToHtml(node: TipTapNode, ctx?: ResolveContext): string {
     case 'hardBreak':
       return `<br>`;
     case 'text':
+      if (node.marks?.some((m) => m.type === 'revDelete')) return '';
       return renderMarks(node.text ?? '', node.marks);
     case 'entityRef': {
       const entityId = String(node.attrs?.entityId ?? '');
@@ -431,6 +433,40 @@ export function tipTapToHtml(node: TipTapNode, ctx?: ResolveContext): string {
       const src = `${prefix}${entity.portraitFile}`;
       return `<figure class="entity-figure size-${size}"><img src="${escapeHtml(src)}" alt="${escapeHtml(captionText)}" />${
         showCaption && captionText ? `<figcaption>${escapeHtml(captionText)}</figcaption>` : ''
+      }</figure>`;
+    }
+    case 'docImage': {
+      const filename = typeof node.attrs?.filename === 'string' ? node.attrs.filename.trim() : '';
+      if (!filename || !/^[a-zA-Z0-9._-]+$/.test(filename)) return '';
+      const rawSize = String(node.attrs?.size ?? 'medium');
+      const size = rawSize === 'small' || rawSize === 'full' ? rawSize : 'medium';
+      const showCaption = node.attrs?.showCaption !== false && node.attrs?.showCaption !== 'false';
+      const captionText = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
+      const prefix = ctx?.bookAssetUrlPrefix ?? '';
+      const src = `${prefix}${filename}`;
+      return `<figure class="entity-figure doc-image-figure size-${size}"><img src="${escapeHtml(src)}" alt="${escapeHtml(
+        captionText || 'Image'
+      )}" />${
+        showCaption && captionText ? `<figcaption>${escapeHtml(captionText)}</figcaption>` : ''
+      }</figure>`;
+    }
+    case 'simpleTable': {
+      const rawRows = Array.isArray(node.attrs?.rows) ? (node.attrs!.rows as unknown[]) : [];
+      const rows: string[][] = rawRows
+        .filter((r): r is unknown[] => Array.isArray(r))
+        .map((r) => r.map((c) => (typeof c === 'string' ? c : String(c ?? ''))));
+      if (rows.length === 0) return '';
+      const colCount = Math.max(1, ...rows.map((r) => r.length));
+      const hasHeader = node.attrs?.hasHeader !== false && node.attrs?.hasHeader !== 'false';
+      const renderCells = (row: string[], tag: 'th' | 'td') =>
+        Array.from({ length: colCount }, (_, idx) => `<${tag}>${escapeHtml(row[idx] ?? '')}</${tag}>`).join('');
+      const thead = hasHeader ? `<thead><tr>${renderCells(rows[0], 'th')}</tr></thead>` : '';
+      const bodyRows = (hasHeader ? rows.slice(1) : rows)
+        .map((r) => `<tr>${renderCells(r, 'td')}</tr>`)
+        .join('');
+      const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
+      return `<figure class="doc-table-figure"><table class="doc-table">${thead}<tbody>${bodyRows}</tbody></table>${
+        caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''
       }</figure>`;
     }
     case 'blockRef': {
@@ -472,6 +508,7 @@ export function tipTapToPlainText(node: TipTapNode, ctx?: ResolveContext): strin
     case 'hardBreak':
       return '\n';
     case 'text':
+      if (node.marks?.some((m) => m.type === 'revDelete')) return '';
       return node.text ?? '';
     case 'entityRef': {
       const entityId = String(node.attrs?.entityId ?? '');
@@ -481,6 +518,15 @@ export function tipTapToPlainText(node: TipTapNode, ctx?: ResolveContext): strin
     case 'entityImage':
     case 'footnoteRef':
       return '';
+    case 'docImage':
+      return typeof node.attrs?.caption === 'string' ? node.attrs.caption : '';
+    case 'simpleTable': {
+      const rawRows = Array.isArray(node.attrs?.rows) ? (node.attrs!.rows as unknown[]) : [];
+      return rawRows
+        .filter((r): r is unknown[] => Array.isArray(r))
+        .map((r) => r.map((c) => (typeof c === 'string' ? c : String(c ?? ''))).join(' | '))
+        .join('\n');
+    }
     case 'blockRef': {
       const blockId = String(node.attrs?.blockId ?? '');
       const block = ctx?.blocks.get(blockId);

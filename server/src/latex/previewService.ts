@@ -27,7 +27,11 @@ import { projectNeedsIndex, projectNeedsToc, resolveNodeRole } from './sectionRo
 import { serializeProjectToLatex } from './serializer.js';
 import { generateMainTexFromTemplate, normalizePublishingTemplate } from './templateRenderer.js';
 import { loadTemplate } from './templates.js';
-import { collectEntityPortraitAssets, getBookAssetPath } from '../storage/projectStore.js';
+import {
+  collectDocImageAssets,
+  collectEntityPortraitAssets,
+  getBookAssetPath,
+} from '../storage/projectStore.js';
 import { compileHtmlToPdfNative, serializeProjectToPrintHtml } from '../print/htmlPrintEngine.js';
 
 const execFileAsync = promisify(execFile);
@@ -230,6 +234,7 @@ export async function createPdfPreview(params: {
 
   const extraAssets: Array<{ fileName: string; sourcePath: string }> = [
     ...collectEntityPortraitAssets(params.project.id, params.entities),
+    ...collectDocImageAssets(params.project.id, params.docs, params.blocks),
   ];
   const titleImg = params.project.settings.bookMeta?.titleImageFile;
   if (titleImg) {

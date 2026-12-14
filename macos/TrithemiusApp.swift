@@ -448,10 +448,116 @@ final class TrithemiusWebView: WKWebView {
     }
 }
 
+final class SplashOverlayView: NSView {
+    private let trackView = NSView()
+    private let fillView = NSView()
+    private let statusLabel = NSTextField(labelWithString: "Starting local studio…")
+    private var fillWidthConstraint: NSLayoutConstraint?
+    private let trackWidth: CGFloat = 240
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedRed: 0.98, green: 0.976, blue: 0.965, alpha: 1.0).cgColor
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let iconView = NSImageView()
+        iconView.image = NSApp.applicationIconImage
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 84),
+            iconView.heightAnchor.constraint(equalToConstant: 84),
+        ])
+
+        let titleLabel = NSTextField(labelWithString: "Trithemius")
+        titleLabel.font = NSFont(name: "Georgia-Bold", size: 24) ?? NSFont.boldSystemFont(ofSize: 24)
+        titleLabel.textColor = NSColor(calibratedRed: 0.16, green: 0.14, blue: 0.13, alpha: 1.0)
+
+        let subtitleLabel = NSTextField(labelWithString: "Calm Writing Studio")
+        subtitleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        subtitleLabel.textColor = NSColor(calibratedRed: 0.45, green: 0.41, blue: 0.38, alpha: 1.0)
+
+        trackView.wantsLayer = true
+        trackView.layer?.backgroundColor = NSColor(calibratedRed: 0.89, green: 0.87, blue: 0.84, alpha: 1.0).cgColor
+        trackView.layer?.cornerRadius = 3
+        trackView.translatesAutoresizingMaskIntoConstraints = false
+
+        fillView.wantsLayer = true
+        fillView.layer?.backgroundColor = NSColor(calibratedRed: 0.55, green: 0.23, blue: 0.17, alpha: 1.0).cgColor
+        fillView.layer?.cornerRadius = 3
+        fillView.translatesAutoresizingMaskIntoConstraints = false
+        trackView.addSubview(fillView)
+
+        let widthConstraint = fillView.widthAnchor.constraint(equalToConstant: 24)
+        self.fillWidthConstraint = widthConstraint
+        NSLayoutConstraint.activate([
+            trackView.widthAnchor.constraint(equalToConstant: trackWidth),
+            trackView.heightAnchor.constraint(equalToConstant: 6),
+            fillView.leadingAnchor.constraint(equalTo: trackView.leadingAnchor),
+            fillView.topAnchor.constraint(equalTo: trackView.topAnchor),
+            fillView.bottomAnchor.constraint(equalTo: trackView.bottomAnchor),
+            widthConstraint,
+        ])
+
+        statusLabel.font = NSFont.systemFont(ofSize: 11.5)
+        statusLabel.textColor = NSColor(calibratedRed: 0.48, green: 0.44, blue: 0.41, alpha: 1.0)
+        statusLabel.alignment = .center
+
+        stack.addArrangedSubview(iconView)
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(subtitleLabel)
+        stack.setCustomSpacing(18, after: subtitleLabel)
+        stack.addArrangedSubview(trackView)
+        stack.setCustomSpacing(8, after: trackView)
+        stack.addArrangedSubview(statusLabel)
+
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setProgress(_ fraction: Double, status: String) {
+        let clamped = max(0.05, min(1.0, fraction))
+        statusLabel.stringValue = status
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.allowsImplicitAnimation = true
+            fillWidthConstraint?.animator().constant = trackWidth * CGFloat(clamped)
+            layoutSubtreeIfNeeded()
+        }
+    }
+
+    func fadeOutAndRemove() {
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.28
+            self.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in
+            self?.removeFromSuperview()
+        })
+    }
+}
+
 final class TrithemiusWindowController: NSObject, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, NSWindowDelegate {
     let window: NSWindow
     let webView: TrithemiusWebView
     weak var appDelegate: AppDelegate?
+    private var splashView: SplashOverlayView?
+    private var splashShownAt: Date?
+    private var progressObs: NSKeyValueObservation?
+    private var splashDismissed = false
 
     init(frame: NSRect, configuration: WKWebViewConfiguration, title: String, appDelegate: AppDelegate) {
         self.appDelegate = appDelegate
@@ -476,6 +582,8 @@ final class TrithemiusWindowController: NSObject, WKUIDelegate, WKNavigationDele
     }
 
     func windowWillClose(_ notification: Notification) {
+        progressObs?.invalidate()
+        progressObs = nil
         webView.uiDelegate = nil
         webView.navigationDelegate = nil
         window.delegate = nil
@@ -483,6 +591,60 @@ final class TrithemiusWindowController: NSObject, WKUIDelegate, WKNavigationDele
             guard let self = self else { return }
             appDelegate?.unregisterWindow(self)
         }
+    }
+
+    // MARK: - Startup Splash Screen
+
+    func showLaunchSplash() {
+        guard splashView == nil, let host = window.contentView else { return }
+        let overlay = SplashOverlayView(frame: host.bounds)
+        overlay.autoresizingMask = [.width, .height]
+        host.addSubview(overlay)
+        self.splashView = overlay
+        self.splashShownAt = Date()
+        self.splashDismissed = false
+        overlay.setProgress(0.15, status: "Starting local studio…")
+
+        progressObs = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
+            DispatchQueue.main.async {
+                guard let self = self, !self.splashDismissed else { return }
+                let mapped = 0.65 + (wv.estimatedProgress * 0.31)
+                self.splashView?.setProgress(mapped, status: "Loading workspace…")
+            }
+        }
+    }
+
+    func updateLaunchSplash(progress: Double, status: String) {
+        guard !splashDismissed else { return }
+        splashView?.setProgress(progress, status: status)
+    }
+
+    func completeLaunchSplash() {
+        guard !splashDismissed else { return }
+        splashDismissed = true
+        progressObs?.invalidate()
+        progressObs = nil
+        splashView?.setProgress(1.0, status: "Ready")
+
+        let elapsed = Date().timeIntervalSince(splashShownAt ?? Date())
+        let wait = max(0.0, 1.0 - elapsed)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self = self else { return }
+            self.splashView?.fadeOutAndRemove()
+            self.splashView = nil
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        completeLaunchSplash()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        completeLaunchSplash()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        completeLaunchSplash()
     }
 
     // MARK: - Multi-window support (window.open)
@@ -610,15 +772,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         coreDir = resolveCoreDirectory()
         setupMenuBar()
 
+        let frame = NSRect(x: 160, y: 120, width: 1180, height: 800)
+        let splashWC = createWindow(frame: frame, title: "Trithemius")
+        splashWC.window.center()
+        splashWC.showLaunchSplash()
+
         do {
+            splashWC.updateLaunchSplash(progress: 0.25, status: "Starting local server…")
             let port = findFreePort(startingAt: 4174)
             try startNodeServer(port: port)
             let url = URL(string: "http://127.0.0.1:\(port)/")!
             serverURL = url
+            splashWC.updateLaunchSplash(progress: 0.42, status: "Waiting for local server…")
 
-            waitForServerReady(url: url.appendingPathComponent("api/health"), timeout: 12.0) { [weak self] ok in
+            var pollCount = 0
+            waitForServerReady(url: url.appendingPathComponent("api/health"), timeout: 12.0, onProgress: { [weak splashWC] in
+                pollCount += 1
+                let frac = min(0.60, 0.42 + Double(pollCount) * 0.025)
+                splashWC?.updateLaunchSplash(progress: frac, status: "Connecting to studio…")
+            }) { [weak self, weak splashWC] ok in
                 guard let self = self else { return }
                 if !ok {
+                    splashWC?.completeLaunchSplash()
                     let alert = NSAlert()
                     alert.alertStyle = .critical
                     alert.messageText = "Trithemius Server Failed to Start"
@@ -627,9 +802,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     NSApp.terminate(nil)
                     return
                 }
-                self.openMainWindow()
+                splashWC?.updateLaunchSplash(progress: 0.65, status: "Loading workspace…")
+                splashWC?.webView.load(URLRequest(url: url))
             }
         } catch {
+            splashWC.completeLaunchSplash()
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = "Unable to Launch Trithemius"
@@ -865,7 +1042,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         self.serverProcess = proc
     }
 
-    private func waitForServerReady(url: URL, timeout: TimeInterval, completion: @escaping (Bool) -> Void) {
+    private func waitForServerReady(url: URL, timeout: TimeInterval, onProgress: (() -> Void)? = nil, completion: @escaping (Bool) -> Void) {
         let deadline = Date().addingTimeInterval(timeout)
         func probe() {
             var req = URLRequest(url: url)
@@ -879,6 +1056,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     DispatchQueue.main.async { completion(false) }
                     return
                 }
+                DispatchQueue.main.async { onProgress?() }
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
                     probe()
                 }

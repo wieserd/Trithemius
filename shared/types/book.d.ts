@@ -61,12 +61,28 @@ export interface BinderNode {
 
 export type ExportFormat = 'pdf' | 'epub' | 'tex' | 'scriv';
 export type SectionStatus = 'outline' | 'draft' | 'revised' | 'final';
+export type EditorialPassKey = 'structure' | 'prose' | 'continuity' | 'proofread';
 export type SmartTypographyPreset = 'auto' | 'en' | 'de' | 'guillemets-fr' | 'guillemets-de';
+
+export interface EditorialChecklistItem {
+  id: string;
+  pass: EditorialPassKey;
+  label: string;
+  done: boolean;
+  docId?: string;
+}
+
+export interface WritingHistoryEntry {
+  date: string; // YYYY-MM-DD
+  wordsAdded: number;
+  totalWords: number;
+}
 
 export interface WritingGoals {
   bookWordTarget?: number;
   dailySessionTarget?: number;
   wordsPerPage?: number;
+  writingHistory?: WritingHistoryEntry[];
 }
 
 export interface BookMetadata {
@@ -95,6 +111,7 @@ export interface ProjectSettings {
   goals?: WritingGoals;
   smartTypographyPreset?: SmartTypographyPreset;
   smartTypographyEnabled?: boolean;
+  editorialChecklists?: EditorialChecklistItem[];
 }
 
 export interface ProjectMeta {

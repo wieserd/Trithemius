@@ -334,6 +334,10 @@ export function ExportPage() {
     setTplDraft((prev) =>
       prev ? { ...prev, page: { ...prev.page, margins: { ...prev.page.margins, ...patch } } } : prev
     );
+  const updateTypography = (patch: Partial<PublishingTemplate['typography']>) =>
+    setTplDraft((prev) =>
+      prev ? { ...prev, typography: { ...prev.typography, ...patch } } : prev
+    );
   const updateChapters = (patch: Partial<PublishingTemplate['chapters']>) =>
     setTplDraft((prev) => (prev ? { ...prev, chapters: { ...prev.chapters, ...patch } } : prev));
   const updateFurniture = (patch: Partial<PublishingTemplate['runningFurniture']>) =>
@@ -541,6 +545,7 @@ export function ExportPage() {
               setSmartTypographyEnabled={setSmartTypographyEnabled}
               updatePage={updatePage}
               updateMargins={updateMargins}
+              updateTypography={updateTypography}
               updateChapters={updateChapters}
               updateFurniture={updateFurniture}
               onSavePagination={handleSaveSettings}

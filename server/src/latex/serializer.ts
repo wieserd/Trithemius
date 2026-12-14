@@ -257,6 +257,7 @@ export function serializeTipTapToLatex(
     case 'hardBreak':
       return '';
     case 'text': {
+      if (node.marks?.some((m) => m.type === 'revDelete')) return '';
       const cleanText = (node.text ?? '').replace(/\r?\n+/g, ' ');
       return wrapMarks(escapeLatex(cleanText), node.marks);
     }
@@ -284,6 +285,42 @@ export function serializeTipTapToLatex(
           ? `\n\\par\\smallskip{\\small\\itshape ${escapeLatexSingleLine(captionText)}}`
           : '';
       return `\\begin{center}\n\\includegraphics[width=${widthFrac}\\textwidth,height=0.45\\textheight,keepaspectratio]{${ent.portraitFile}}${capLine}\n\\end{center}`;
+    }
+    case 'docImage': {
+      const filename = typeof node.attrs?.filename === 'string' ? node.attrs.filename.trim() : '';
+      if (!filename || !/^[a-zA-Z0-9._-]+$/.test(filename)) return '';
+      const rawSize = String(node.attrs?.size ?? 'medium');
+      const widthFrac = rawSize === 'small' ? '0.32' : rawSize === 'full' ? '0.85' : '0.55';
+      const showCaption = node.attrs?.showCaption !== false && node.attrs?.showCaption !== 'false';
+      const captionText = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
+      const capLine =
+        showCaption && captionText
+          ? `\n\\par\\smallskip{\\small\\itshape ${escapeLatexSingleLine(captionText)}}`
+          : '';
+      return `\\begin{center}\n\\includegraphics[width=${widthFrac}\\textwidth,height=0.45\\textheight,keepaspectratio]{${filename}}${capLine}\n\\end{center}`;
+    }
+    case 'simpleTable': {
+      const rawRows = Array.isArray(node.attrs?.rows) ? (node.attrs!.rows as unknown[]) : [];
+      const rows: string[][] = rawRows
+        .filter((r): r is unknown[] => Array.isArray(r))
+        .map((r) => r.map((c) => (typeof c === 'string' ? c : String(c ?? ''))));
+      if (rows.length === 0) return '';
+      const colCount = Math.max(1, ...rows.map((r) => r.length));
+      const colSpecAtom = colCount <= 3 ? 'l' : `p{${(0.84 / colCount).toFixed(2)}\\textwidth}`;
+      const colSpec = `|${Array(colCount).fill(colSpecAtom).join('|')}|`;
+      const hasHeader = node.attrs?.hasHeader !== false && node.attrs?.hasHeader !== 'false';
+      const formattedRows = rows.map((row, idx) => {
+        const padded = Array.from({ length: colCount }, (_, cIdx) => {
+          const escaped = escapeLatexSingleLine(row[cIdx] ?? '');
+          return idx === 0 && hasHeader ? `\\textbf{${escaped}}` : escaped;
+        });
+        return `${padded.join(' & ')} \\\\ \\hline`;
+      });
+      const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
+      const capLine = caption
+        ? `\n\\par\\smallskip{\\small\\itshape ${escapeLatexSingleLine(caption)}}`
+        : '';
+      return `\\begin{center}\n\\begin{tabular}{${colSpec}}\n\\hline\n${formattedRows.join('\n')}\n\\end{tabular}${capLine}\n\\end{center}`;
     }
     case 'blockRef': {
       const blockId = String(node.attrs?.blockId ?? '');

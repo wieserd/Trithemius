@@ -216,6 +216,48 @@ export async function moveNodeToTrash(projectId: string, nodeId: string): Promis
   return saveProject(project);
 }
 
+export async function moveNodesToTrash(
+  projectId: string,
+  nodeIds: string[]
+): Promise<{ project: ProjectMeta; trashedCount: number }> {
+  const targetSet = new Set(nodeIds.map(String).filter(Boolean));
+  const project = await loadProject(projectId);
+  if (targetSet.size === 0) {
+    return { project, trashedCount: 0 };
+  }
+
+  let trashedCount = 0;
+  const extractFromList = (list: BinderNode[]): BinderNode[] => {
+    const kept: BinderNode[] = [];
+    for (const node of list) {
+      if (targetSet.has(node.id)) {
+        project.trash.push(node);
+        trashedCount += 1;
+        continue;
+      }
+      if (node.children && node.children.length > 0) {
+        node.children = extractFromList(node.children);
+      }
+      kept.push(node);
+    }
+    return kept;
+  };
+
+  if (project.frontMatter) {
+    project.frontMatter = extractFromList(project.frontMatter);
+  }
+  project.binder = extractFromList(project.binder);
+  if (project.backMatter) {
+    project.backMatter = extractFromList(project.backMatter);
+  }
+
+  if (trashedCount === 0) {
+    return { project, trashedCount: 0 };
+  }
+  const saved = await saveProject(project);
+  return { project: saved, trashedCount };
+}
+
 export async function restoreNodeFromTrash(projectId: string, nodeId: string): Promise<ProjectMeta> {
   const project = await loadProject(projectId);
   let restored: BinderNode | null = null;

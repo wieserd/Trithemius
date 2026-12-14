@@ -95,6 +95,7 @@ function applyRootAttributes(settings: AppSettings) {
 
 interface AppSettingsContextValue {
   settings: AppSettings;
+  loaded: boolean;
   language: UiLanguage;
   setLanguage: (lang: UiLanguage) => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
@@ -103,6 +104,7 @@ interface AppSettingsContextValue {
 
 const AppSettingsContext = createContext<AppSettingsContextValue>({
   settings: DEFAULT_SETTINGS,
+  loaded: false,
   language: 'en',
   setLanguage: async () => {},
   updateSettings: async () => {},
@@ -115,6 +117,7 @@ export function AppSettingsProvider({ children }: { children: React.ReactNode })
     applyRootAttributes(init);
     return init;
   });
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     applyRootAttributes(settings);
@@ -134,7 +137,10 @@ export function AppSettingsProvider({ children }: { children: React.ReactNode })
           setSettings(res.settings);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoaded(true);
+      });
 
     const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(STORAGE_KEY) : null;
     if (channel) {
@@ -196,6 +202,7 @@ export function AppSettingsProvider({ children }: { children: React.ReactNode })
     <AppSettingsContext.Provider
       value={{
         settings,
+        loaded,
         language: settings.language,
         setLanguage,
         updateSettings,

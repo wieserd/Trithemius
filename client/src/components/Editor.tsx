@@ -19,6 +19,7 @@ import {
   AtSign,
   Blocks,
   Heading2,
+  ImagePlus,
   MessageSquarePlus,
   MessageSquareQuote,
   Mic,
@@ -27,6 +28,7 @@ import {
   Quote,
   Scissors,
   Square,
+  Table2,
   User,
   X,
 } from 'lucide-react';
@@ -42,8 +44,10 @@ import {
   UsageStat,
 } from '../types';
 import { EditorRegistryContext, EntityRefExtension } from './EntityRefExtension';
+import { DocImageExtension } from './DocImageExtension';
 import { EntityImageExtension } from './EntityImageExtension';
 import { BlockRefExtension } from './BlockRefExtension';
+import { SimpleTableExtension } from './SimpleTableExtension';
 import { FootnoteAnchorMark, FootnoteRefExtension } from './FootnoteExtension';
 import {
   CommentAnchorMark,
@@ -62,6 +66,22 @@ import {
   findMatchRangesInPmDoc,
   searchHighlightPluginKey,
 } from './SearchHighlightExtension';
+import {
+  ProseLensExtension,
+  proseLensPluginKey,
+} from './ProseLensExtension';
+import {
+  EditorEditingController,
+  RevDeleteMark,
+  RevInsertMark,
+  TrackChangesExtension,
+  acceptAllRevisions,
+  acceptRevision,
+  listRevisionsInEditor,
+  rejectAllRevisions,
+  rejectRevision,
+} from './RevisionMarkExtension';
+import type { ProseLensConfig, ResolvedProseLang } from '../utils/proseAnalyzer';
 import { api, openDedicatedWindow } from '../api';
 import { useI18n } from '../i18n';
 import { broadcastLocalSync } from '../hooks/useProjectSync';
@@ -116,6 +136,9 @@ interface EditorProps {
   comments?: EditorialComment[];
   focusCommentRequest?: { commentId: string; nonce: number } | null;
   allowBlockInsertion?: boolean;
+  showToolbar?: boolean;
+  floatingToolbar?: boolean;
+  onChangeShowToolbar?: (open: boolean) => void;
   blockDisplayMode?: BlockDisplayMode;
   onChangeBlockDisplayMode?: (mode: BlockDisplayMode) => void;
   blockUsage?: Record<string, UsageStat>;
@@ -132,8 +155,12 @@ interface EditorProps {
     occurrenceIndex: number
   ) => void | Promise<void>;
   onSplitAtCursor?: (beforeDoc: TipTapNode, afterDoc: TipTapNode) => void | Promise<void>;
-  splitTriggerNonce?: number;
+  splitRequest?: { docId: string; nonce: number } | null;
+  onConsumeSplitRequest?: () => void;
   onRegisterSearchController?: (ctrl: EditorSearchController | null) => void;
+  trackChangesEnabled?: boolean;
+  proseLensState?: { enabled: boolean; lang: ResolvedProseLang; lens: ProseLensConfig };
+  onRegisterEditingController?: (ctrl: EditorEditingController | null) => void;
   pendingInsertBlock?: { id: string; nonce: number } | null;
   pendingInsertEntity?: (EntityInsertSpec & { nonce: number }) | null;
   fontFamily?: 'serif' | 'sans' | 'mono';
@@ -212,6 +239,9 @@ export function Editor({
   comments = [],
   focusCommentRequest = null,
   allowBlockInsertion = true,
+  showToolbar = true,
+  floatingToolbar = false,
+  onChangeShowToolbar,
   blockDisplayMode = 'card',
   onChangeBlockDisplayMode,
   blockUsage,
@@ -224,8 +254,12 @@ export function Editor({
   onCommentUpdated,
   onBlockMovedFromOtherDoc,
   onSplitAtCursor,
-  splitTriggerNonce = 0,
+  splitRequest = null,
+  onConsumeSplitRequest,
   onRegisterSearchController,
+  trackChangesEnabled = false,
+  proseLensState,
+  onRegisterEditingController,
   pendingInsertBlock,
   pendingInsertEntity,
   fontFamily = 'serif',
@@ -286,6 +320,161 @@ export function Editor({
   const [convertingSelectionMode, setConvertingSelectionMode] = useState<'single' | 'split' | 'footnote' | 'comment' | null>(null);
   const [blockDropIndicator, setBlockDropIndicator] = useState<BlockDropIndicator | null>(null);
   const [linkPopoverNonce, setLinkPopoverNonce] = useState(0);
+  const editorContainerRef = useRef<HTMLDivElement | null>(null);
+  const [floatingAnchor, setFloatingAnchor] = useState<{ left: number; top: number } | null>(null);
+  const [toolbarFading, setToolbarFading] = useState(false);
+  const [floatingOpenFallback, setFloatingOpenFallback] = useState(false);
+  const toolbarIdleTimerRef = useRef<number | null>(null);
+  const toolbarCollapseTimerRef = useRef<number | null>(null);
+  const toolbarLinkOpenRef = useRef(false);
+  const lastToolbarActionAtRef = useRef(0);
+  const isToolbarOpen = onChangeShowToolbar ? showToolbar : showToolbar || floatingOpenFallback;
+  const isToolbarOpenRef = useRef(isToolbarOpen);
+  isToolbarOpenRef.current = isToolbarOpen;
+  const floatingToolbarRef = useRef(floatingToolbar);
+  floatingToolbarRef.current = floatingToolbar;
+  const onChangeShowToolbarRef = useRef(onChangeShowToolbar);
+  onChangeShowToolbarRef.current = onChangeShowToolbar;
+
+  const setToolbarOpen = useCallback((open: boolean) => {
+    if (onChangeShowToolbarRef.current) {
+      onChangeShowToolbarRef.current(open);
+    } else {
+      setFloatingOpenFallback(open);
+    }
+  }, []);
+
+  const clearToolbarTimers = useCallback(() => {
+    if (toolbarIdleTimerRef.current !== null) {
+      window.clearTimeout(toolbarIdleTimerRef.current);
+      toolbarIdleTimerRef.current = null;
+    }
+    if (toolbarCollapseTimerRef.current !== null) {
+      window.clearTimeout(toolbarCollapseTimerRef.current);
+      toolbarCollapseTimerRef.current = null;
+    }
+  }, []);
+
+  const beginToolbarFadeOut = useCallback(() => {
+    if (!floatingToolbarRef.current || !isToolbarOpenRef.current) return;
+    if (toolbarIdleTimerRef.current !== null) {
+      window.clearTimeout(toolbarIdleTimerRef.current);
+      toolbarIdleTimerRef.current = null;
+    }
+    setToolbarFading(true);
+    if (toolbarCollapseTimerRef.current !== null) return;
+    toolbarCollapseTimerRef.current = window.setTimeout(() => {
+      toolbarCollapseTimerRef.current = null;
+      setToolbarFading(false);
+      setFloatingAnchor(null);
+      setToolbarOpen(false);
+    }, 620);
+  }, [setToolbarOpen]);
+
+  const scheduleToolbarIdleFade = useCallback(() => {
+    if (!floatingToolbarRef.current || !isToolbarOpenRef.current) return;
+    if (toolbarIdleTimerRef.current !== null) {
+      window.clearTimeout(toolbarIdleTimerRef.current);
+      toolbarIdleTimerRef.current = null;
+    }
+    if (toolbarCollapseTimerRef.current !== null) {
+      window.clearTimeout(toolbarCollapseTimerRef.current);
+      toolbarCollapseTimerRef.current = null;
+    }
+    setToolbarFading(false);
+    if (toolbarLinkOpenRef.current) return;
+    toolbarIdleTimerRef.current = window.setTimeout(() => {
+      toolbarIdleTimerRef.current = null;
+      beginToolbarFadeOut();
+    }, 3000);
+  }, [beginToolbarFadeOut]);
+
+  const markToolbarAction = useCallback(() => {
+    lastToolbarActionAtRef.current = Date.now();
+    scheduleToolbarIdleFade();
+  }, [scheduleToolbarIdleFade]);
+
+  const handleLinkPopoverOpenChange = useCallback(
+    (open: boolean) => {
+      toolbarLinkOpenRef.current = open;
+      if (!floatingToolbarRef.current || !isToolbarOpenRef.current) return;
+      if (open) {
+        clearToolbarTimers();
+        setToolbarFading(false);
+      } else {
+        scheduleToolbarIdleFade();
+      }
+    },
+    [clearToolbarTimers, scheduleToolbarIdleFade]
+  );
+
+  const computeFloatingAnchorFromView = useCallback((view: EditorView): { left: number; top: number } => {
+    const widthEstimate = Math.min(720, Math.max(320, window.innerWidth - 24));
+    let left = Math.max(12, Math.round((window.innerWidth - widthEstimate) / 2));
+    let top = 76;
+    try {
+      const { from, to } = view.state.selection;
+      const startCoords = view.coordsAtPos(from);
+      const endCoords = view.coordsAtPos(to);
+      const centerX = (startCoords.left + Math.max(startCoords.left, endCoords.right)) / 2;
+      left = Math.round(
+        Math.min(window.innerWidth - widthEstimate - 12, Math.max(12, centerX - widthEstimate / 2))
+      );
+      const aboveTop = startCoords.top - 64;
+      top = Math.round(
+        aboveTop >= 60
+          ? aboveTop
+          : Math.min(window.innerHeight - 96, Math.max(60, endCoords.bottom + 12))
+      );
+    } catch {
+      // fallback coords
+    }
+    return { left, top };
+  }, []);
+
+  const computeDefaultFloatingAnchor = useCallback((): { left: number; top: number } => {
+    const widthEstimate = Math.min(720, Math.max(320, window.innerWidth - 24));
+    const rect = editorContainerRef.current?.getBoundingClientRect();
+    if (!rect) {
+      return {
+        left: Math.max(12, Math.round((window.innerWidth - widthEstimate) / 2)),
+        top: 76,
+      };
+    }
+    const centerX = rect.left + rect.width / 2;
+    const left = Math.round(
+      Math.min(window.innerWidth - widthEstimate - 12, Math.max(12, centerX - widthEstimate / 2))
+    );
+    const top = Math.round(Math.min(window.innerHeight - 96, Math.max(66, rect.top + 8)));
+    return { left, top };
+  }, []);
+
+  const beginToolbarFadeOutRef = useRef(beginToolbarFadeOut);
+  beginToolbarFadeOutRef.current = beginToolbarFadeOut;
+  const computeFloatingAnchorFromViewRef = useRef(computeFloatingAnchorFromView);
+  computeFloatingAnchorFromViewRef.current = computeFloatingAnchorFromView;
+  const setToolbarOpenRef = useRef(setToolbarOpen);
+  setToolbarOpenRef.current = setToolbarOpen;
+
+  useEffect(() => {
+    if (!floatingToolbar) {
+      clearToolbarTimers();
+      setToolbarFading(false);
+      setFloatingAnchor(null);
+      return;
+    }
+    if (isToolbarOpen) {
+      setFloatingAnchor((prev) => prev ?? computeDefaultFloatingAnchor());
+      scheduleToolbarIdleFade();
+    } else {
+      clearToolbarTimers();
+      setToolbarFading(false);
+      setFloatingAnchor(null);
+    }
+    return () => {
+      clearToolbarTimers();
+    };
+  }, [floatingToolbar, isToolbarOpen, clearToolbarTimers, computeDefaultFloatingAnchor, scheduleToolbarIdleFade]);
   const docIdRef = useRef(docId);
   docIdRef.current = docId;
   const smartTypoEnabledRef = useRef(smartTypographyEnabled);
@@ -301,10 +490,17 @@ export function Editor({
   const lastInsertedNonce = useRef<number>(0);
   const lastInsertedEntityNonce = useRef<number>(0);
   const lastSplitNonceRef = useRef<number>(0);
+  const splittingRef = useRef(false);
   const onSplitAtCursorRef = useRef(onSplitAtCursor);
   onSplitAtCursorRef.current = onSplitAtCursor;
+  const onConsumeSplitRequestRef = useRef(onConsumeSplitRequest);
+  onConsumeSplitRequestRef.current = onConsumeSplitRequest;
   const onRegisterSearchControllerRef = useRef(onRegisterSearchController);
   onRegisterSearchControllerRef.current = onRegisterSearchController;
+  const trackChangesEnabledRef = useRef(trackChangesEnabled);
+  trackChangesEnabledRef.current = trackChangesEnabled;
+  const onRegisterEditingControllerRef = useRef(onRegisterEditingController);
+  onRegisterEditingControllerRef.current = onRegisterEditingController;
   const dismissedSlashPosRef = useRef<number | null>(null);
   const knownBlockIdsRef = useRef<Set<string>>(new Set(blocks.map((b) => b.id)));
   const knownEntitiesRef = useRef<Map<string, Entity>>(new Map(entities.map((e) => [e.id, e])));
@@ -452,6 +648,22 @@ export function Editor({
         description: 'Insert a horizontal scene divider',
         keywords: ['divider', 'hr', 'line', 'scene', 'break'],
         icon: <Minus size={14} />,
+      },
+      {
+        id: 'table',
+        command: '/table',
+        title: 'Insert Table',
+        description: 'Insert an editable structured table',
+        keywords: ['table', 'grid', 'rows', 'columns', 'tabelle'],
+        icon: <Table2 size={14} />,
+      },
+      {
+        id: 'image',
+        command: '/image',
+        title: 'Insert Image',
+        description: 'Upload and insert an inline illustration or photo',
+        keywords: ['image', 'picture', 'photo', 'illustration', 'bild'],
+        icon: <ImagePlus size={14} />,
       }
     );
     if (onSplitAtCursor) {
@@ -544,16 +756,21 @@ export function Editor({
 
   const performSplitAtCursor = useCallback(
     async (ed: TipTapEditor) => {
-      if (!onSplitAtCursorRef.current) return;
-      const { from } = ed.state.selection;
-      const pmDoc = ed.state.doc;
-      const rawBefore = pmDoc.cut(0, from).toJSON() as TipTapNode;
-      const rawAfter = pmDoc.cut(from).toJSON() as TipTapNode;
-      const ensureContent = (d: TipTapNode): TipTapNode => ({
-        type: 'doc',
-        content: Array.isArray(d.content) && d.content.length > 0 ? d.content : [{ type: 'paragraph' }],
-      });
-      await onSplitAtCursorRef.current(ensureContent(rawBefore), ensureContent(rawAfter));
+      if (!onSplitAtCursorRef.current || splittingRef.current) return;
+      splittingRef.current = true;
+      try {
+        const { from } = ed.state.selection;
+        const pmDoc = ed.state.doc;
+        const rawBefore = pmDoc.cut(0, from).toJSON() as TipTapNode;
+        const rawAfter = pmDoc.cut(from).toJSON() as TipTapNode;
+        const ensureContent = (d: TipTapNode): TipTapNode => ({
+          type: 'doc',
+          content: Array.isArray(d.content) && d.content.length > 0 ? d.content : [{ type: 'paragraph' }],
+        });
+        await onSplitAtCursorRef.current(ensureContent(rawBefore), ensureContent(rawAfter));
+      } finally {
+        splittingRef.current = false;
+      }
     },
     []
   );
@@ -627,6 +844,8 @@ export function Editor({
       CharacterCount,
       EntityRefExtension,
       EntityImageExtension,
+      DocImageExtension,
+      SimpleTableExtension,
       BlockRefExtension,
       FootnoteAnchorMark,
       FootnoteRefExtension,
@@ -636,13 +855,19 @@ export function Editor({
         presetRef: smartTypoPresetRef,
       }),
       SearchHighlightExtension,
+      ProseLensExtension,
+      RevInsertMark,
+      RevDeleteMark,
+      TrackChangesExtension.configure({
+        enabledRef: trackChangesEnabledRef,
+      }),
     ],
     content: initialContent,
     editorProps: {
       attributes: {
         class: fontFamily === 'sans' ? 'font-sans' : '',
       },
-      handleKeyDown: (_view, event) => {
+      handleKeyDown: (view, event) => {
         const activeSlash = slashMenuRef.current;
         if (activeSlash) {
           const itemCount =
@@ -710,6 +935,12 @@ export function Editor({
 
         if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
           event.preventDefault();
+          if (floatingToolbarRef.current && !isToolbarOpenRef.current) {
+            setFloatingAnchor(computeFloatingAnchorFromViewRef.current(view));
+            lastToolbarActionAtRef.current = Date.now();
+            setToolbarFading(false);
+            setToolbarOpenRef.current(true);
+          }
           setLinkPopoverNonce((n) => n + 1);
           return true;
         }
@@ -739,6 +970,26 @@ export function Editor({
           setEntityKindFilter('all');
           setPickerMode('entity');
           return true;
+        }
+
+        if (
+          floatingToolbarRef.current &&
+          isToolbarOpenRef.current &&
+          !toolbarLinkOpenRef.current
+        ) {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            beginToolbarFadeOutRef.current();
+            return true;
+          }
+          const isTypingKey =
+            (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) ||
+            event.key === 'Enter' ||
+            event.key === 'Backspace' ||
+            event.key === 'Delete';
+          if (isTypingKey) {
+            beginToolbarFadeOutRef.current();
+          }
         }
         return false;
       },
@@ -893,6 +1144,14 @@ export function Editor({
       if (liveDictationRef.current.hasActiveRange()) {
         liveDictationRef.current.mapThroughTransaction(transaction);
       }
+      if (
+        floatingToolbarRef.current &&
+        isToolbarOpenRef.current &&
+        !toolbarLinkOpenRef.current &&
+        Date.now() - lastToolbarActionAtRef.current > 280
+      ) {
+        beginToolbarFadeOutRef.current();
+      }
 
       const presentFootnoteRefs = new Set<string>();
       const anchorMarkType = ed.state.schema.marks.footnoteAnchor;
@@ -960,10 +1219,12 @@ export function Editor({
   });
 
   useEffect(() => {
-    if (!editor || splitTriggerNonce <= 0 || splitTriggerNonce === lastSplitNonceRef.current) return;
-    lastSplitNonceRef.current = splitTriggerNonce;
+    if (!editor || !splitRequest || splitRequest.docId !== docId) return;
+    if (splitRequest.nonce <= 0 || splitRequest.nonce === lastSplitNonceRef.current) return;
+    lastSplitNonceRef.current = splitRequest.nonce;
+    onConsumeSplitRequestRef.current?.();
     void performSplitAtCursor(editor);
-  }, [editor, splitTriggerNonce, performSplitAtCursor]);
+  }, [editor, docId, splitRequest, performSplitAtCursor]);
 
   useEffect(() => {
     const register = onRegisterSearchControllerRef.current;
@@ -1067,6 +1328,80 @@ export function Editor({
     };
   }, [editor, docId]);
 
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const nextMeta = proseLensState ?? {
+      enabled: false,
+      lang: 'en' as ResolvedProseLang,
+      lens: {
+        filler: false,
+        repetition: false,
+        passive: false,
+        longSentence: false,
+        adverb: false,
+        dialogueTag: false,
+      },
+    };
+    editor.view.dispatch(
+      editor.state.tr.setMeta(proseLensPluginKey, nextMeta).setMeta('addToHistory', false)
+    );
+  }, [editor, proseLensState]);
+
+  useEffect(() => {
+    const register = onRegisterEditingControllerRef.current;
+    if (!register) return;
+    if (!editor || editor.isDestroyed) {
+      register(null);
+      return;
+    }
+
+    const scrollPosIntoView = (pos: number) => {
+      try {
+        const resolvedDom = editor.view.domAtPos(pos).node;
+        const el = resolvedDom instanceof Element ? resolvedDom : resolvedDom.parentElement;
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch {
+        // ignore invalid pos
+      }
+    };
+
+    const editingCtrl: EditorEditingController = {
+      docId,
+      jumpToSnippet: (snippet, occurrenceIndex = 0) => {
+        const clean = snippet.endsWith('…') ? snippet.slice(0, -1).trim() : snippet.trim();
+        if (!clean) return false;
+        const { ranges } = findMatchRangesInPmDoc(editor.state.doc, {
+          query: clean,
+          matchCase: false,
+          wholeWord: false,
+          regex: false,
+        });
+        if (ranges.length === 0) return false;
+        const hit = ranges[Math.max(0, Math.min(occurrenceIndex, ranges.length - 1))];
+        editor.chain().focus().setTextSelection({ from: hit.from, to: hit.to }).run();
+        scrollPosIntoView(hit.from);
+        return true;
+      },
+      jumpToRange: (from, to) => {
+        const maxPos = editor.state.doc.content.size;
+        const safeFrom = Math.max(1, Math.min(from, maxPos));
+        const safeTo = Math.max(safeFrom, Math.min(to, maxPos));
+        editor.chain().focus().setTextSelection({ from: safeFrom, to: safeTo }).run();
+        scrollPosIntoView(safeFrom);
+      },
+      listRevisions: () => listRevisionsInEditor(editor),
+      acceptRevision: (entry) => acceptRevision(editor, entry),
+      rejectRevision: (entry) => rejectRevision(editor, entry),
+      acceptAllRevisions: () => acceptAllRevisions(editor),
+      rejectAllRevisions: () => rejectAllRevisions(editor),
+    };
+
+    register(editingCtrl);
+    return () => {
+      register(null);
+    };
+  }, [editor, docId]);
+
   const executeSlashCommand = async (cmd: SlashCommandDef) => {
     if (!editor) return;
     const range = slashMenuRef.current;
@@ -1132,6 +1467,14 @@ export function Editor({
       }
       case 'divider': {
         editor.chain().focus().setHorizontalRule().run();
+        break;
+      }
+      case 'table': {
+        editor.chain().focus().insertContent({ type: 'simpleTable' }).run();
+        break;
+      }
+      case 'image': {
+        editor.chain().focus().insertContent({ type: 'docImage' }).run();
         break;
       }
       case 'split': {
@@ -1907,31 +2250,51 @@ export function Editor({
         },
       }}
     >
-      <EditorToolbar
-        editor={editor}
-        allowBlockInsertion={allowBlockInsertion}
-        blockDisplayMode={blockDisplayMode}
-        onChangeBlockDisplayMode={onChangeBlockDisplayMode}
-        seamlessEntities={seamlessEntities}
-        onToggleSeamlessEntities={() => setSeamlessEntities((v) => !v)}
-        onOpenEntityPicker={() => {
-          setPickerQuery('');
-          setEntityKindFilter('all');
-          setPickerMode('entity');
-        }}
-        onOpenBlockPicker={() => {
-          setPickerQuery('');
-          setPickerMode('block');
-        }}
-        onCreateFootnote={allowBlockInsertion ? () => void createFootnoteAtSelection() : undefined}
-        onCreateComment={allowBlockInsertion ? () => void createCommentAtSelection() : undefined}
-        openLinkPopoverNonce={linkPopoverNonce}
-        dictationVisible={dictationVisible}
-        dictationActive={dictationActive}
-        dictationLocale={dictationLocale}
-        onToggleDictation={toggleDictation}
-        onChangeDictationLocale={handleChangeDictationLocale}
-      />
+      {isToolbarOpen && (() => {
+        const toolbarNode = (
+          <EditorToolbar
+            editor={editor}
+            allowBlockInsertion={allowBlockInsertion}
+            blockDisplayMode={blockDisplayMode}
+            onChangeBlockDisplayMode={onChangeBlockDisplayMode}
+            seamlessEntities={seamlessEntities}
+            onToggleSeamlessEntities={() => setSeamlessEntities((v) => !v)}
+            onOpenEntityPicker={() => {
+              setPickerQuery('');
+              setEntityKindFilter('all');
+              setPickerMode('entity');
+            }}
+            onOpenBlockPicker={() => {
+              setPickerQuery('');
+              setPickerMode('block');
+            }}
+            onCreateFootnote={allowBlockInsertion ? () => void createFootnoteAtSelection() : undefined}
+            onCreateComment={allowBlockInsertion ? () => void createCommentAtSelection() : undefined}
+            openLinkPopoverNonce={linkPopoverNonce}
+            onLinkPopoverOpenChange={handleLinkPopoverOpenChange}
+            onUserAction={markToolbarAction}
+            dictationVisible={dictationVisible}
+            dictationActive={dictationActive}
+            dictationLocale={dictationLocale}
+            onToggleDictation={toggleDictation}
+            onChangeDictationLocale={handleChangeDictationLocale}
+          />
+        );
+        if (!floatingToolbar) return toolbarNode;
+        return (
+          <div
+            className={`floating-format-toolbar-wrap${toolbarFading ? ' is-fading' : ''}`}
+            style={
+              floatingAnchor
+                ? { left: `${floatingAnchor.left}px`, top: `${floatingAnchor.top}px` }
+                : undefined
+            }
+            onMouseEnter={() => scheduleToolbarIdleFade()}
+          >
+            {toolbarNode}
+          </div>
+        );
+      })()}
 
       {(dictationActive || dictationError) && (
         <div className={`dictation-live-bar ${dictationError ? 'is-error' : ''}`}>
@@ -1979,6 +2342,7 @@ export function Editor({
       )}
 
       <div
+        ref={editorContainerRef}
         onClick={(e) => {
           const target = e.target as HTMLElement | null;
           const anchor = target?.closest?.('span[data-comment-id]');
@@ -2050,7 +2414,7 @@ export function Editor({
         />
       )}
 
-      {selectionBlockAction && !slashMenu && !pickerMode && (
+      {selectionBlockAction && !slashMenu && !pickerMode && !(floatingToolbar && isToolbarOpen) && (
         <SelectionBlockPill
           action={selectionBlockAction}
           busyMode={convertingSelectionMode}
@@ -2058,6 +2422,16 @@ export function Editor({
           onConvertSplit={() => void convertSelectionToBlock('split')}
           onCreateFootnote={() => void createFootnoteAtSelection()}
           onCreateComment={() => void createCommentAtSelection()}
+          onOpenFormat={() => {
+            if (editor && !editor.isDestroyed) {
+              setFloatingAnchor(computeFloatingAnchorFromView(editor.view));
+              lastToolbarActionAtRef.current = Date.now();
+              setToolbarFading(false);
+              setSelectionBlockAction(null);
+              setToolbarOpen(true);
+              editor.chain().focus().run();
+            }
+          }}
           onDismiss={() => setSelectionBlockAction(null)}
         />
       )}

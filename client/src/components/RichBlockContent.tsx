@@ -98,6 +98,12 @@ function renderInline(
             );
             break;
           }
+          case 'revInsert':
+            el = <ins className="rev-insert">{el}</ins>;
+            break;
+          case 'revDelete':
+            el = <del className="rev-delete">{el}</del>;
+            break;
         }
       }
       return <React.Fragment key={key}>{el}</React.Fragment>;
@@ -185,6 +191,65 @@ function renderBlockNodes(
           <figure key={key} className={`entity-figure size-${size}`}>
             <img src={src} alt={captionText || 'Portrait'} />
             {showCaption && captionText && <figcaption>{captionText}</figcaption>}
+          </figure>
+        );
+      }
+      case 'docImage': {
+        const filename = typeof n.attrs?.filename === 'string' ? n.attrs.filename.trim() : '';
+        const src =
+          projectId && filename
+            ? `/api/projects/${encodeURIComponent(projectId)}/assets/book/${encodeURIComponent(filename)}`
+            : null;
+        if (!src) {
+          return (
+            <p key={key} className="static-doc-placeholder">
+              [Image placeholder]
+            </p>
+          );
+        }
+        const rawSize = String(n.attrs?.size ?? 'medium');
+        const size = rawSize === 'small' || rawSize === 'full' ? rawSize : 'medium';
+        const showCaption = n.attrs?.showCaption !== false;
+        const captionText = typeof n.attrs?.caption === 'string' ? n.attrs.caption.trim() : '';
+        return (
+          <figure key={key} className={`entity-figure doc-image-figure size-${size}`}>
+            <img src={src} alt={captionText || 'Illustration'} />
+            {showCaption && captionText && <figcaption>{captionText}</figcaption>}
+          </figure>
+        );
+      }
+      case 'simpleTable': {
+        const rawRows = Array.isArray(n.attrs?.rows) ? (n.attrs!.rows as unknown[]) : [];
+        const rows = rawRows
+          .filter((r): r is unknown[] => Array.isArray(r))
+          .map((r) => r.map((c) => (typeof c === 'string' ? c : String(c ?? ''))));
+        if (rows.length === 0) return null;
+        const colCount = Math.max(1, ...rows.map((r) => r.length));
+        const hasHeader = n.attrs?.hasHeader !== false;
+        const captionText = typeof n.attrs?.caption === 'string' ? n.attrs.caption.trim() : '';
+        return (
+          <figure key={key} className="doc-table-figure">
+            <table className="doc-table">
+              {hasHeader && (
+                <thead>
+                  <tr>
+                    {Array.from({ length: colCount }, (_, ci) => (
+                      <th key={ci}>{rows[0][ci] ?? ''}</th>
+                    ))}
+                  </tr>
+                </thead>
+              )}
+              <tbody>
+                {(hasHeader ? rows.slice(1) : rows).map((r, ri) => (
+                  <tr key={ri}>
+                    {Array.from({ length: colCount }, (_, ci) => (
+                      <td key={ci}>{r[ci] ?? ''}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {captionText && <figcaption>{captionText}</figcaption>}
           </figure>
         );
       }

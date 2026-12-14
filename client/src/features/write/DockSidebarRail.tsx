@@ -13,6 +13,7 @@ import {
   CommentLocation,
   ContentBlock,
   DocumentData,
+  EditorialChecklistItem,
   EditorialComment,
   Entity,
   EntityInsertSpec,
@@ -31,9 +32,12 @@ import { BlocksSidebarPanel } from '../../components/BlocksSidebarPanel';
 import { EntitiesSidebarPanel } from '../../components/EntitiesSidebarPanel';
 import { FootnotesSidebarPanel } from '../../components/FootnotesSidebarPanel';
 import { InspectorSidebarPanel } from '../../components/InspectorSidebarPanel';
+import { EditingStudioPanel } from '../../components/EditingStudioPanel';
+import type { EditorEditingController } from '../../components/RevisionMarkExtension';
+import type { ProseIssueCategory, ProseLang, ProseLensConfig } from '../../utils/proseAnalyzer';
 import { InsertNodePayload } from '../../components/SectionActionMenu';
 import { DropImportPayload, isPanelDrag } from '../../utils/binderTree';
-import { DockSide, DockState, PanelKey } from './writeHelpers';
+import { DockSide, DockState, FlatItem, PanelKey } from './writeHelpers';
 
 interface DockSidebarRailProps {
   side: 'left' | 'right';
@@ -47,6 +51,9 @@ interface DockSidebarRailProps {
   entities: Entity[];
   entityMap: Map<string, Entity>;
   blocks: ContentBlock[];
+  blockMap: Map<string, ContentBlock>;
+  flatItems: FlatItem[];
+  docsMap: Record<string, DocumentData>;
   footnotes: Footnote[];
   footnoteLocations: FootnoteLocation[];
   comments: EditorialComment[];
@@ -78,6 +85,7 @@ interface DockSidebarRailProps {
   onMergeWithNext?: (node: BinderNode) => void;
   canMergeWithNext?: (node: BinderNode) => boolean;
   onTrashNode: (node: BinderNode) => Promise<void>;
+  onBatchTrashNodes?: (nodeIds: string[]) => Promise<void>;
   onApplyFrontPreset: (presetId: 'classic-literary' | 'compact-novel' | 'nonfiction') => Promise<void>;
   onChangeRole: (node: BinderNode, role: SectionRole) => Promise<void>;
   onChangePageStart: (node: BinderNode, pageStart: PageStartRule) => Promise<void>;
@@ -99,6 +107,16 @@ interface DockSidebarRailProps {
   onFocusComment: (docId: string, commentId: string) => void;
   onSnapshotRestored: (docId: string, restoredDoc: DocumentData) => Promise<void>;
   onRefresh: () => Promise<void>;
+  trackChangesEnabled: boolean;
+  onToggleTrackChanges: () => void;
+  proseLensLang: ProseLang;
+  onChangeProseLensLang: (lang: ProseLang) => void;
+  proseLens: ProseLensConfig;
+  onToggleProseLens: (cat: ProseIssueCategory) => void;
+  onClearProseLens: () => void;
+  editingController: EditorEditingController | null;
+  revisionNonce: number;
+  onUpdateChecklists: (items: EditorialChecklistItem[]) => Promise<void>;
 }
 
 export function DockSidebarRail({
@@ -113,6 +131,9 @@ export function DockSidebarRail({
   entities,
   entityMap,
   blocks,
+  blockMap,
+  flatItems,
+  docsMap,
   footnotes,
   footnoteLocations,
   comments,
@@ -139,6 +160,7 @@ export function DockSidebarRail({
   onMergeWithNext,
   canMergeWithNext,
   onTrashNode,
+  onBatchTrashNodes,
   onApplyFrontPreset,
   onChangeRole,
   onChangePageStart,
@@ -153,6 +175,16 @@ export function DockSidebarRail({
   onFocusComment,
   onSnapshotRestored,
   onRefresh,
+  trackChangesEnabled,
+  onToggleTrackChanges,
+  proseLensLang,
+  onChangeProseLensLang,
+  proseLens,
+  onToggleProseLens,
+  onClearProseLens,
+  editingController,
+  revisionNonce,
+  onUpdateChecklists,
 }: DockSidebarRailProps) {
   const openCommentCount = comments.filter((c) => !c.resolved).length;
   const panelTitle = (p: PanelKey) =>
@@ -164,12 +196,14 @@ export function DockSidebarRail({
       ? `Entities (${entities.length})`
       : p === 'footnotes'
       ? `Footnotes (${footnotes.length})`
+      : p === 'editing'
+      ? 'Editing'
       : openCommentCount > 0
       ? `Inspector (${openCommentCount})`
       : 'Inspector';
 
   const visiblePanels: PanelKey[] = (
-    ['structure', 'blocks', 'entities', 'footnotes', 'inspector'] as PanelKey[]
+    ['structure', 'blocks', 'entities', 'footnotes', 'inspector', 'editing'] as PanelKey[]
   ).filter((p) => dockState[p] === side);
   if (visiblePanels.length === 0) return null;
 
@@ -277,6 +311,7 @@ export function DockSidebarRail({
           onMergeWithNext={onMergeWithNext}
           canMergeWithNext={canMergeWithNext}
           onTrashNode={onTrashNode}
+          onBatchTrashNodes={onBatchTrashNodes}
           onApplyFrontPreset={onApplyFrontPreset}
           onChangeRole={onChangeRole}
           onChangePageStart={onChangePageStart}
@@ -318,6 +353,28 @@ export function DockSidebarRail({
           activeDocId={activeEditableDocId}
           onNavigateToDoc={onNavigateToDoc}
           onRefresh={onRefresh}
+        />
+      ) : shownPanel === 'editing' ? (
+        <EditingStudioPanel
+          project={project}
+          activeDocId={activeEditableDocId}
+          activeDocTitle={activeDocTitle}
+          activeDocData={activeDocData}
+          flatItems={flatItems}
+          docsMap={docsMap}
+          entityMap={entityMap}
+          blockMap={blockMap}
+          trackChangesEnabled={trackChangesEnabled}
+          onToggleTrackChanges={onToggleTrackChanges}
+          proseLensLang={proseLensLang}
+          onChangeProseLensLang={onChangeProseLensLang}
+          proseLens={proseLens}
+          onToggleProseLens={onToggleProseLens}
+          onClearProseLens={onClearProseLens}
+          editingController={editingController}
+          revisionNonce={revisionNonce}
+          onUpdateChecklists={onUpdateChecklists}
+          onNavigateToDoc={onNavigateToDoc}
         />
       ) : (
         <InspectorSidebarPanel
@@ -381,7 +438,8 @@ export function DockSnapOverlay({
               panelKey === 'blocks' ||
               panelKey === 'entities' ||
               panelKey === 'footnotes' ||
-              panelKey === 'inspector'
+              panelKey === 'inspector' ||
+              panelKey === 'editing'
             ) {
               e.preventDefault();
               movePanel(panelKey, edge);
@@ -398,6 +456,8 @@ export function DockSnapOverlay({
               ? 'Entities'
               : draggingPanel === 'footnotes'
               ? 'Footnotes'
+              : draggingPanel === 'editing'
+              ? 'Editing'
               : 'Inspector'}{' '}
             {edge}
           </span>
